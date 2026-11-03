@@ -84,3 +84,6 @@ w2v2:
   timit_expected: 499
   # abstractography's TIMIT .npz features for the parity check; null skips it
   reference_npz_dir: null
+  # peak-normalise every utterance to this fraction of full scale, like abstractography's TIMIT WAVs
+  # (-peak99 caches and outputs); null = native amplitude
+  peak_normalise: 0.99

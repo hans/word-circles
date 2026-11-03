@@ -37,12 +37,18 @@ file unchanged.
      input under group norm.
 2. **TIMIT audio.** The audio comes from `timit-no_repeats` `input_values`.
    - Those values were normalized over the whole utterance but still sit on the
-     int16 grid, so we rescale them to int16/32768 and then peak-normalize to 0.99
-     of full scale, rounded to 16 bits. abstractography's TIMIT WAVs were written
-     that way, and the gain matters because the 1e-7 epsilon in per-prefix
-     normalization is comparable to the variance of a quiet onset. Checked on
-     `mwew0_si1361`: the result equals their WAV sample for sample, and their
-     `.npz` features then match to cosine 1.0.
+     int16 grid, so we rescale them to the int16/32768 scale of the WAVs.
+   - abstractography's TIMIT WAVs are that audio peak-normalized to 0.99 of full
+     scale and rounded to 16 bits. Per-prefix normalization cancels gain except
+     through its 1e-7 epsilon, which is comparable to the variance of a quiet
+     onset, so frames 0-1 differ without the same gain. Checked on
+     `mwew0_si1361`: with it the audio equals their WAV sample for sample and
+     their `.npz` features match to cosine 1.0.
+   - `w2v2.peak_normalise: 0.99` applies that gain to LibriSpeech train and dev as
+     well as TIMIT, so the subspaces and windows are fit on the same kind of
+     audio. It is the default; `null` keeps native amplitude. A peak run writes to
+     `-peak99` caches and `w2v2-peak99/` / `graded-peak99/` outputs, beside the
+     default ones.
    - The 499 stems are fixed in `resources/timit_stems.txt`, taken from
      abstractography's RSA parquet.
 3. **Subspace.** CPCA and LEACE are fit per layer (0..12) on causal features of the

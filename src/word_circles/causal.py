@@ -16,14 +16,13 @@ import torch
 from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2Model
 
 from word_circles.data import link_references, take
-from word_circles.features import (SAMPLE_RATE, configure_precision, extract_split, feature_reader, provenance,
+from word_circles.features import (SAMPLE_RATE, audio_path, configure_precision, feature_reader, load_audio, provenance,
                                    write_h5_cache)
 
 MODEL_ID = "facebook/wav2vec2-base-960h"
 MODEL_NAME = "wav2vec2-base-960h-causal"
 HOP = 320
 WIN = 400
-TIMIT_PEAK = 0.99
 
 
 def frame_count(n_samples):
@@ -121,15 +120,22 @@ def int16_scale(input_values):
     return (input_values / (step * 32768)).astype(np.float32)
 
 
-def peak_normalise(audio):
-    """Scale 16-bit audio so its peak is `TIMIT_PEAK` of full scale and round back to 16 bits.
+def peak_normalise(audio, peak):
+    """Scale 16-bit audio so its peak is `peak` of full scale and round back to 16 bits.
 
-    abstractography's TIMIT WAVs were written this way, and the gain matters
-    because the per-prefix normalisation's 1e-7 epsilon is comparable to the
-    variance of a quiet utterance onset.
+    abstractography's TIMIT WAVs were written this way with peak 0.99. The gain
+    matters because the per-prefix normalisation's 1e-7 epsilon is comparable
+    to the variance of a quiet utterance onset.
     """
     samples = np.rint(audio.astype(np.float64) * 32768)
-    return (np.rint(samples * (TIMIT_PEAK * 32768 / np.abs(samples).max())) / 32768).astype(np.float32)
+    return (np.rint(samples * (peak * 32768 / np.abs(samples).max())) / 32768).astype(np.float32)
+
+
+def peak_normalised(items, peak):
+    """`items` ((stem, wav) pairs) with each wav peak-normalised to `peak`; unchanged when `peak` is None."""
+    if peak is None:
+        return items
+    return ((stem, peak_normalise(wav, peak)) for stem, wav in items)
 
 
 def timit_index(dataset):
@@ -137,13 +143,13 @@ def timit_index(dataset):
 
 
 def timit_items(dataset_dir, stems):
-    """(stem, wav) for `stems` from the HF `timit-no_repeats` dataset, as abstractography's peak-normalised WAVs."""
+    """(stem, wav) for `stems` from the HF `timit-no_repeats` dataset, on the int16 / 32768 scale of the WAVs."""
     import datasets
 
     dataset = datasets.load_from_disk(str(dataset_dir))
     index = timit_index(dataset.select_columns(["file", "id"]))
     for stem in stems:
-        yield stem, peak_normalise(int16_scale(np.asarray(dataset[index[stem]]["input_values"], dtype=np.float32)))
+        yield stem, int16_scale(np.asarray(dataset[index[stem]]["input_values"], dtype=np.float32))
 
 
 def select_timit(dataset_dir, stems_file, n_utts=None, expected=None):
@@ -215,7 +221,7 @@ def reference_features(audio, processor, model):
     return np.stack(frames).transpose(1, 0, 2)
 
 
-def parity_unbatched(cache_dir, dataset_dir, stems, layers, revision):
+def parity_unbatched(cache_dir, dataset_dir, stems, layers, revision, peak=None):
     """Our cache against abstractography's extraction loop on CPU, run on the same rebuilt TIMIT audio.
 
     Agreement to float precision clears our batched extractor, leaving the
@@ -223,7 +229,8 @@ def parity_unbatched(cache_dir, dataset_dir, stems, layers, revision):
     """
     processor = Wav2Vec2FeatureExtractor.from_pretrained(MODEL_ID, revision=revision)
     model = Wav2Vec2Model.from_pretrained(MODEL_ID, revision=revision).eval()
-    references = {stem: reference_features(wav, processor, model) for stem, wav in timit_items(dataset_dir, stems)}
+    items = peak_normalised(timit_items(dataset_dir, stems), peak)
+    references = {stem: reference_features(wav, processor, model) for stem, wav in items}
     return compare(read_cache(cache_dir, stems, layers), references, layers)
 
 
@@ -235,6 +242,7 @@ def main():
         ext.add_argument("--revision", required=True)
         ext.add_argument("--device", default="cpu")
         ext.add_argument("--batch-size", type=int, default=32)
+        ext.add_argument("--peak", type=float, help="peak-normalise each utterance to this fraction of full scale")
         ext.add_argument("--layers", type=lambda s: [int(x) for x in s.split(",")], required=True)
         ext.add_argument("source", type=Path, help="LibriSpeech audio dir or timit-no_repeats dataset dir")
         ext.add_argument("utts", type=Path)
@@ -269,6 +277,7 @@ def main():
     unb.add_argument("out", type=Path)
     unb.add_argument("--stems", type=lambda s: s.split(","), required=True)
     unb.add_argument("--revision", required=True)
+    unb.add_argument("--peak", type=float, help="peak the cache was extracted with")
     unb.add_argument("--layers", type=lambda s: [int(x) for x in s.split(",")], required=True)
     args = parser.parse_args()
 
@@ -287,7 +296,7 @@ def main():
         if args.command == "parity":
             report = parity(args.cache_dir, args.reference_dir, args.utts.read_text().split(), args.layers)
         else:
-            report = parity_unbatched(args.cache_dir, args.dataset_dir, args.stems, args.layers, args.revision)
+            report = parity_unbatched(args.cache_dir, args.dataset_dir, args.stems, args.layers, args.revision, args.peak)
         args.out.write_text(json.dumps(report, indent=1) + "\n")
         print(json.dumps({k: report[k] for k in ("n_stems", "by_layer")}, indent=1))
         return
@@ -301,12 +310,13 @@ def main():
     fields = {**provenance(MODEL_NAME, args.device, args.revision, True), "hf_model_id": MODEL_ID,
               "causal_prefixes": True, "batch_size": args.batch_size}
     stems = args.utts.read_text().split()
-    if args.command == "extract-timit":
-        fields["peak_normalised"] = TIMIT_PEAK
+    if args.peak is not None:
+        fields["peak_normalised"] = args.peak
     if args.command == "extract-ls":
-        extract_split(extractor, args.source, stems, args.cache_dir, args.layers, fields, writer=write_h5_cache)
+        items = ((stem, load_audio(audio_path(args.source, stem))) for stem in stems)
     else:
-        write_h5_cache(extractor, timit_items(args.source, stems), len(stems), args.cache_dir, args.layers, fields)
+        items = timit_items(args.source, stems)
+    write_h5_cache(extractor, peak_normalised(items, args.peak), len(stems), args.cache_dir, args.layers, fields)
 
 
 if __name__ == "__main__":

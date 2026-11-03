@@ -29,3 +29,4 @@ w2v2:
   timit_stems: resources/timit_stems.txt
   timit_expected: 499
   reference_npz_dir: null
+  peak_normalise: 0.99

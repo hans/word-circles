@@ -15,7 +15,11 @@ LS_SPLIT = config["librispeech"]["splits"]
 HUBERT_MODELS = ["hubert-base-ls960"] + [f"hubert-base-random-s{s}" for s in FEAT["random_seeds"]]
 EVAL_MODELS = HUBERT_MODELS + ["logmel"]
 W2V2 = config["w2v2"]
-W2V2_OUT = f"{OUT}/w2v2"
+# A peak-normalised run (abstractography's TIMIT audio gain) keeps its caches and outputs apart from the default run.
+W2V2_TAG = "" if W2V2["peak_normalise"] is None else f"-peak{round(W2V2['peak_normalise'] * 100)}"
+W2V2_OUT = f"{OUT}/w2v2{W2V2_TAG}"
+GRADED_OUT = f"{OUT}/graded{W2V2_TAG}"
+W2V2_PEAK = "" if W2V2["peak_normalise"] is None else f"--peak {W2V2['peak_normalise']}"
 
 
 def cache_manifest(model, split):
@@ -23,7 +27,7 @@ def cache_manifest(model, split):
 
 
 def w2v2_cache(corpus, name="manifest.toml"):
-    return f"{config['w2v2']['cache_dir'] or CACHE}/wav2vec2-base-960h-causal/{corpus}/{name}"
+    return f"{config['w2v2']['cache_dir'] or CACHE}/wav2vec2-base-960h-causal{W2V2_TAG}/{corpus}/{name}"
 
 
 def model_layers(model):
@@ -59,7 +63,7 @@ rule all:
         f"{OUT}/figures/fig6.png",
         f"{OUT}/reports/replication_report.ipynb",
         [f"{OUT}/tables/dissim_retune.csv"] if config["dissim"]["retune"] else [],
-        expand(f"{OUT}/graded/roseg_{{est}}_frame_graded_scores.parquet", est=["cpca", "leace"]),
+        expand(f"{GRADED_OUT}/roseg_{{est}}_frame_graded_scores.parquet", est=["cpca", "leace"]),
         [f"{W2V2_OUT}/parity.json"] if W2V2["reference_npz_dir"] else [],
 
 
@@ -554,7 +558,7 @@ rule w2v2_extract:
         gpu=1,
     shell:
         "python -m word_circles.causal {params.command} --revision {W2V2[hf_revision]} --device {W2V2[device]}"
-        " --batch-size {W2V2[batch_size]} --layers {params.layers} {input.source} {input.utts} {params.cache_dir}"
+        " --batch-size {W2V2[batch_size]} {W2V2_PEAK} --layers {params.layers} {input.source} {input.utts} {params.cache_dir}"
         " 2> {log}"
 
 
@@ -629,7 +633,7 @@ rule roseg_graded:
         timit=w2v2_cache("timit"),
         utts=f"{W2V2_OUT}/utts/timit.txt",
     output:
-        f"{OUT}/graded/roseg_{{est}}_frame_graded_scores.parquet",
+        f"{GRADED_OUT}/roseg_{{est}}_frame_graded_scores.parquet",
     params:
         cache=lambda w, input: os.path.dirname(input.timit),
     shell:
