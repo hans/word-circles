@@ -1,0 +1,5 @@
+# Overlay on config.yaml: graded RoSeg confidence from the self-supervised wav2vec2-base (no ASR fine-tuning).
+# Caches go to wav2vec2-base-causal-peak99/, outputs to w2v2-wav2vec2-base-peak99/ and graded-wav2vec2-base-peak99/.
+w2v2:
+  model: facebook/wav2vec2-base
+  hf_revision: 0b5b8e868dd84f03fd87d01f9c4ff0f080fecfe8

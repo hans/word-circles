@@ -1,4 +1,4 @@
-"""Causal wav2vec2-base-960h features on abstractography's frame grid, and its TIMIT sentences.
+"""Causal wav2vec2 features on abstractography's frame grid, and its TIMIT sentences.
 
 abstractography (`extract_model_features.py`) gives frame f the last position
 of a forward pass on the first f * 320 + 400 samples, normalised per prefix.
@@ -20,7 +20,6 @@ from word_circles.features import (SAMPLE_RATE, audio_path, configure_precision,
                                    write_h5_cache)
 
 MODEL_ID = "facebook/wav2vec2-base-960h"
-MODEL_NAME = "wav2vec2-base-960h-causal"
 HOP = 320
 WIN = 400
 
@@ -46,9 +45,9 @@ class CausalWav2Vec2Features:
         self.batch_size = batch_size
 
     @classmethod
-    def from_pretrained(cls, revision, device, batch_size=32):
-        return cls(Wav2Vec2Model.from_pretrained(MODEL_ID, revision=revision),
-                   Wav2Vec2FeatureExtractor.from_pretrained(MODEL_ID, revision=revision), device, batch_size)
+    def from_pretrained(cls, revision, device, batch_size=32, model_id=MODEL_ID):
+        return cls(Wav2Vec2Model.from_pretrained(model_id, revision=revision),
+                   Wav2Vec2FeatureExtractor.from_pretrained(model_id, revision=revision), device, batch_size)
 
     def _embed(self, prefix):
         inputs = self.processor(prefix, sampling_rate=SAMPLE_RATE, return_tensors="pt").input_values
@@ -221,14 +220,14 @@ def reference_features(audio, processor, model):
     return np.stack(frames).transpose(1, 0, 2)
 
 
-def parity_unbatched(cache_dir, dataset_dir, stems, layers, revision, peak=None):
+def parity_unbatched(cache_dir, dataset_dir, stems, layers, revision, peak=None, model_id=MODEL_ID):
     """Our cache against abstractography's extraction loop on CPU, run on the same rebuilt TIMIT audio.
 
     Agreement to float precision clears our batched extractor, leaving the
     input audio to explain any gap to abstractography's .npz.
     """
-    processor = Wav2Vec2FeatureExtractor.from_pretrained(MODEL_ID, revision=revision)
-    model = Wav2Vec2Model.from_pretrained(MODEL_ID, revision=revision).eval()
+    processor = Wav2Vec2FeatureExtractor.from_pretrained(model_id, revision=revision)
+    model = Wav2Vec2Model.from_pretrained(model_id, revision=revision).eval()
     items = peak_normalised(timit_items(dataset_dir, stems), peak)
     references = {stem: reference_features(wav, processor, model) for stem, wav in items}
     return compare(read_cache(cache_dir, stems, layers), references, layers)
@@ -239,6 +238,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("extract-ls", "extract-timit"):
         ext = sub.add_parser(name)
+        ext.add_argument("--model", default=MODEL_ID, help="HF model id")
         ext.add_argument("--revision", required=True)
         ext.add_argument("--device", default="cpu")
         ext.add_argument("--batch-size", type=int, default=32)
@@ -276,6 +276,7 @@ def main():
     unb.add_argument("dataset_dir", type=Path)
     unb.add_argument("out", type=Path)
     unb.add_argument("--stems", type=lambda s: s.split(","), required=True)
+    unb.add_argument("--model", default=MODEL_ID, help="HF model id")
     unb.add_argument("--revision", required=True)
     unb.add_argument("--peak", type=float, help="peak the cache was extracted with")
     unb.add_argument("--layers", type=lambda s: [int(x) for x in s.split(",")], required=True)
@@ -296,7 +297,8 @@ def main():
         if args.command == "parity":
             report = parity(args.cache_dir, args.reference_dir, args.utts.read_text().split(), args.layers)
         else:
-            report = parity_unbatched(args.cache_dir, args.dataset_dir, args.stems, args.layers, args.revision, args.peak)
+            report = parity_unbatched(args.cache_dir, args.dataset_dir, args.stems, args.layers, args.revision,
+                                      args.peak, args.model)
         args.out.write_text(json.dumps(report, indent=1) + "\n")
         print(json.dumps({k: report[k] for k in ("n_stems", "by_layer")}, indent=1))
         return
@@ -306,8 +308,9 @@ def main():
         if not torch.cuda.is_available():
             raise SystemExit("device is CUDA but torch.cuda.is_available() is False (CPU wheel installed?)")
         print(f"extracting on {torch.cuda.get_device_name(args.device)}", flush=True)
-    extractor = CausalWav2Vec2Features.from_pretrained(args.revision, args.device, args.batch_size)
-    fields = {**provenance(MODEL_NAME, args.device, args.revision, True), "hf_model_id": MODEL_ID,
+    extractor = CausalWav2Vec2Features.from_pretrained(args.revision, args.device, args.batch_size, args.model)
+    fields = {**provenance(f"{args.model.split('/')[-1]}-causal", args.device, args.revision, True),
+              "hf_model_id": args.model,
               "causal_prefixes": True, "batch_size": args.batch_size}
     stems = args.utts.read_text().split()
     if args.peak is not None:

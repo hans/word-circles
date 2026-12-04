@@ -66,9 +66,11 @@ dissim:
   prominence: 0.75
   retune: true
 
-# Graded RoSeg confidence on TIMIT for abstractography: causal wav2vec2-base-960h,
-# subspaces fit per layer on the LibriSpeech train sample, W tuned on a dev sample.
+# Graded RoSeg confidence on TIMIT for abstractography: causal wav2vec2 (abstractography's base-960h by default;
+# config.w2v2-base.yaml swaps in the self-supervised base), subspaces fit per layer on the LibriSpeech train
+# sample, W tuned on a dev sample.
 w2v2:
+  model: facebook/wav2vec2-base-960h
   hf_revision: 22aad52d435eb6dbaf354bdad9b0da84ce7d6156
   device: cuda
   # prefixes per batched Transformer pass
