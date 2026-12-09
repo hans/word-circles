@@ -8,16 +8,20 @@ from word_circles.causal import (CausalWav2Vec2Features, compare, frame_count, i
                                  peak_normalised, reference_features, sample_stems, timit_stem)
 
 
-@pytest.fixture(scope="module")
-def tiny_wav2vec2():
-    """A small random wav2vec2 with base-960h's architecture choices (group-norm CNN, post-LN encoder)."""
-    from transformers import Wav2Vec2Config, Wav2Vec2FeatureExtractor, Wav2Vec2Model
+TINY = dict(hidden_size=32, num_hidden_layers=3, num_attention_heads=2, intermediate_size=64, conv_dim=(16,) * 7,
+            num_conv_pos_embeddings=16, num_conv_pos_embedding_groups=4)
 
-    config = Wav2Vec2Config(hidden_size=32, num_hidden_layers=3, num_attention_heads=2, intermediate_size=64,
-                            conv_dim=(16,) * 7, feat_extract_norm="group", do_stable_layer_norm=False,
-                            num_conv_pos_embeddings=16, num_conv_pos_embedding_groups=4)
+
+@pytest.fixture(scope="module", params=["wav2vec2", "hubert"])
+def tiny_wav2vec2(request):
+    """A small random wav2vec2 or HuBERT with the base models' architecture (group-norm CNN, post-LN encoder)."""
+    from transformers import HubertConfig, HubertModel, Wav2Vec2Config, Wav2Vec2FeatureExtractor, Wav2Vec2Model
+
+    classes = {"wav2vec2": (Wav2Vec2Config, Wav2Vec2Model), "hubert": (HubertConfig, HubertModel)}
+    config_cls, model_cls = classes[request.param]
+    config = config_cls(**TINY, feat_extract_norm="group", do_stable_layer_norm=False)
     torch.manual_seed(0)
-    return Wav2Vec2Model(config).eval(), Wav2Vec2FeatureExtractor(do_normalize=True, return_attention_mask=False)
+    return model_cls(config).eval(), Wav2Vec2FeatureExtractor(do_normalize=True, return_attention_mask=False)
 
 
 @pytest.mark.parametrize("n_samples", [4000, 4050, 4300])  # 4050 % 320 < 80: the last prefix is truncated
@@ -28,6 +32,14 @@ def test_batched_prefixes_match_one_pass_per_frame(tiny_wav2vec2, n_samples):
     reference = reference_features(wav, processor, model)
     assert len(layers) == 4 and layers[0].shape == (frame_count(n_samples), 32)
     np.testing.assert_allclose(np.stack(layers), reference, rtol=1e-4, atol=1e-5)
+
+
+def test_stable_layer_norm_models_are_refused():
+    from transformers import Wav2Vec2Config, Wav2Vec2FeatureExtractor, Wav2Vec2Model
+
+    config = Wav2Vec2Config(**TINY, feat_extract_norm="layer", do_stable_layer_norm=True)
+    with pytest.raises(NotImplementedError):
+        CausalWav2Vec2Features(Wav2Vec2Model(config), Wav2Vec2FeatureExtractor(), "cpu")
 
 
 def test_compare_reports_each_layers_worst_frame():

@@ -1,4 +1,4 @@
-"""Causal wav2vec2 features on abstractography's frame grid, and its TIMIT sentences.
+"""Causal wav2vec2 / HuBERT features on abstractography's frame grid, and its TIMIT sentences.
 
 abstractography (`extract_model_features.py`) gives frame f the last position
 of a forward pass on the first f * 320 + 400 samples, normalised per prefix.
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2Model
+from transformers import AutoModel, Wav2Vec2FeatureExtractor
 
 from word_circles.data import link_references, take
 from word_circles.features import (SAMPLE_RATE, audio_path, configure_precision, feature_reader, load_audio, provenance,
@@ -39,6 +39,8 @@ class CausalWav2Vec2Features:
     """
 
     def __init__(self, model, processor, device, batch_size=32):
+        if model.config.do_stable_layer_norm:
+            raise NotImplementedError("stable-layer-norm models are unverified: L0 is not encoder.layer_norm's output")
         self.model = model.to(device).eval()
         self.processor = processor
         self.device = device
@@ -46,7 +48,7 @@ class CausalWav2Vec2Features:
 
     @classmethod
     def from_pretrained(cls, revision, device, batch_size=32, model_id=MODEL_ID):
-        return cls(Wav2Vec2Model.from_pretrained(model_id, revision=revision),
+        return cls(AutoModel.from_pretrained(model_id, revision=revision),
                    Wav2Vec2FeatureExtractor.from_pretrained(model_id, revision=revision), device, batch_size)
 
     def _embed(self, prefix):
@@ -54,7 +56,9 @@ class CausalWav2Vec2Features:
         features = self.model.feature_extractor(inputs.to(self.device)).transpose(1, 2)
         if features.shape[1] == 0:
             raise ValueError(f"a {len(prefix)}-sample prefix is shorter than the {WIN}-sample receptive field")
-        return self.model.feature_projection(features)[0][0]
+        projected = self.model.feature_projection(features)
+        # wav2vec2 returns (projected, normed features); HuBERT returns the projection alone.
+        return (projected[0] if isinstance(projected, tuple) else projected)[0]
 
     def _encode(self, embeddings):
         """[L0, ..., L12] as (B, T_max, H) for right-padded `embeddings`."""
@@ -227,7 +231,7 @@ def parity_unbatched(cache_dir, dataset_dir, stems, layers, revision, peak=None,
     input audio to explain any gap to abstractography's .npz.
     """
     processor = Wav2Vec2FeatureExtractor.from_pretrained(model_id, revision=revision)
-    model = Wav2Vec2Model.from_pretrained(model_id, revision=revision).eval()
+    model = AutoModel.from_pretrained(model_id, revision=revision).eval()
     items = peak_normalised(timit_items(dataset_dir, stems), peak)
     references = {stem: reference_features(wav, processor, model) for stem, wav in items}
     return compare(read_cache(cache_dir, stems, layers), references, layers)

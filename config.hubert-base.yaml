@@ -1,0 +1,6 @@
+# Overlay on config.yaml: graded RoSeg confidence from the self-supervised HuBERT base (no ASR fine-tuning).
+# Caches go to hubert-base-ls960-causal-peak99/, outputs to w2v2-hubert-base-ls960-peak99/ and
+# graded-hubert-base-ls960-peak99/.
+w2v2:
+  model: facebook/hubert-base-ls960
+  hf_revision: dba3bb02fda4248b6e082697eee756de8fe8aa8a
