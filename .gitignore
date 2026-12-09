@@ -6,3 +6,7 @@ __pycache__/
 /data/
 /outputs/
 /outputs_smoke*/
+/outputs_prod/
+/resources/reference_npz/
+/SI1361.WAV
+/timitsounds_si1361.wav
