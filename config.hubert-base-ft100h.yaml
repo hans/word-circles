@@ -1,0 +1,6 @@
+# Overlay on config.yaml: graded RoSeg confidence from a community HuBERT base fine-tuned for ASR (CTC) on LibriSpeech
+# train-clean-100 (danieleV9H, not a facebook release). Caches go to hubert-base-libri-clean-ft100h-v3-causal-peak99/,
+# outputs to w2v2-hubert-base-libri-clean-ft100h-v3-peak99/ and graded-hubert-base-libri-clean-ft100h-v3-peak99/.
+w2v2:
+  model: danieleV9H/hubert-base-libri-clean-ft100h-v3
+  hf_revision: f76c1e266571407584957032da6ab7f6e6d543f0
