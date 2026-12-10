@@ -621,8 +621,7 @@ rule w2v2_tune_window:
         window=f"{W2V2_OUT}/roseg/tune/{{est}}/{{layer}}/window.json",
     params:
         cache=lambda w, input: os.path.dirname(input.dev),
-        grid=lambda w: "" if config["roseg"]["grid"] is None
-        else "--grid '" + json.dumps(config["roseg"]["grid"]) + "'",
+        grid=lambda w: "" if W2V2["tune_grid"] is None else "--grid '" + json.dumps(W2V2["tune_grid"]) + "'",
     shell:
         "python -m word_circles.graded tune-window {input.subspace} {params.cache} {input.utts} {input.refs}"
         " {input.evaluator} {output.grid} {output.window} {params.grid}"

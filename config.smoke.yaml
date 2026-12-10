@@ -31,3 +31,4 @@ w2v2:
   timit_expected: 499
   reference_npz_dir: null
   peak_normalise: 0.99
+  tune_grid: {prominences: [0.175, 0.349], thetas_over_pi: [0.25, 1.0], windows: [1]}

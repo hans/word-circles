@@ -89,3 +89,8 @@ w2v2:
   # peak-normalise every utterance to this fraction of full scale, like abstractography's TIMIT WAVs
   # (-peak99 caches and outputs); null = native amplitude
   peak_normalise: 0.99
+  # dev grid for tuning W, wider than roseg.grid because the authors' grid put picks on its edges; null = authors' grid
+  tune_grid:
+    prominences: [0.0, 0.087, 0.175, 0.262, 0.349, 0.436, 0.524, 0.611, 0.698, 0.785, 0.873, 0.960, 1.047]
+    thetas_over_pi: [0.0625, 0.125, 0.1875, 0.25, 0.333, 0.5, 0.667, 1.0]
+    windows: [1, 2, 3, 4, 5, 6, 8, 10]
