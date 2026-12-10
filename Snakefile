@@ -18,8 +18,7 @@ W2V2 = config["w2v2"]
 W2V2_MODEL = W2V2["model"].split("/")[-1]
 # A peak-normalised run (abstractography's TIMIT audio gain) keeps its caches and outputs apart from the default run.
 W2V2_TAG = "" if W2V2["peak_normalise"] is None else f"-peak{round(W2V2['peak_normalise'] * 100)}"
-# Outputs of a model other than abstractography's wav2vec2-base-960h carry its name too.
-W2V2_OUT_TAG = ("" if W2V2_MODEL == "wav2vec2-base-960h" else f"-{W2V2_MODEL}") + W2V2_TAG
+W2V2_OUT_TAG = f"-{W2V2_MODEL}{W2V2_TAG}"
 W2V2_OUT = f"{OUT}/w2v2{W2V2_OUT_TAG}"
 GRADED_OUT = f"{OUT}/graded{W2V2_OUT_TAG}"
 W2V2_PEAK = "" if W2V2["peak_normalise"] is None else f"--peak {W2V2['peak_normalise']}"
