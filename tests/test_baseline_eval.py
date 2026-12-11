@@ -3,7 +3,8 @@ import pandas as pd
 import pytest
 import textgrids
 
-from word_circles.baseline_eval import (SAMPLE_RATE, pick_boundaries, select, split_stems, textgrid_text,
+from conftest import write_words_textgrid
+from word_circles.baseline_eval import (SAMPLE_RATE, evaluate, pick_boundaries, select, split_stems, textgrid_text,
                                         threshold_grid, words_tier)
 
 
@@ -55,3 +56,13 @@ def test_select_skips_configs_with_empty_utterances_and_ties_go_to_the_first():
     assert select(rows)["param_id"] == 1
     with pytest.raises(ValueError):
         select([rows[0]])
+
+
+def test_an_utterance_without_a_scored_phone_is_scored_with_no_boundaries_and_is_not_empty(tmp_path, evaluator_dir):
+    words = [(0.0, 0.2, ""), (0.2, 0.6, "hello"), (0.6, 1.0, "world"), (1.0, 1.2, "")]
+    for stem in ("a-1-0000", "a-1-0001"):
+        write_words_textgrid(tmp_path / f"{stem}.TextGrid", {"words": words})
+    table = phones("a-1-0000", [0.1, 0.9])  # a-1-0001 has a single phone, hence no row
+    result = evaluate(table, "posterior", 0.5, False, tmp_path, evaluator_dir)
+    assert result["n_empty"] == 0
+    assert 0 < result["R"] < 1

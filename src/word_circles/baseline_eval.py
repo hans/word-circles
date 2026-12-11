@@ -96,16 +96,23 @@ def pick_boundaries(table, score, threshold, peak):
     return predictions
 
 
+def ref_stems(ref_dir):
+    return {p.stem for p in Path(ref_dir).glob("*.TextGrid")}
+
+
 def restrict(table, ref_dir):
-    stems = {p.stem for p in Path(ref_dir).glob("*.TextGrid")}
-    return table[table["stem"].isin(stems)]
+    return table[table["stem"].isin(ref_stems(ref_dir))]
 
 
 def evaluate(table, score, threshold, peak, ref_dir, evaluator_dir):
+    table = restrict(table, ref_dir)
+    # A one-phone utterance has no scored phone (the first is skipped), so it has no row and nothing to predict:
+    # it is scored with no boundaries, and never counts as empty.
+    unscorable = ref_stems(ref_dir) - set(table["stem"])
+    predictions = {**pick_boundaries(table, score, threshold, peak), **{stem: [] for stem in unscorable}}
     with tempfile.TemporaryDirectory() as work:
-        result = score_boundaries(pick_boundaries(restrict(table, ref_dir), score, threshold, peak), ref_dir,
-                                  evaluator_dir, Path(work) / "pred")
-    return {**result.scores, "n_empty": len(result.empty)}
+        result = score_boundaries(predictions, ref_dir, evaluator_dir, Path(work) / "pred")
+    return {**result.scores, "n_empty": len(set(result.empty) - unscorable)}
 
 
 def select(rows):
