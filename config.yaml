@@ -96,8 +96,14 @@ w2v2:
     windows: [1, 2, 3, 4, 5, 6, 8, 10]
 
 # phonotactic (B3) baseline, one entry per corpus: the LM trains on `dataset` minus the eval stems and scores the
-# eval stems; the dataset needs word_phonemic_detail and input_values like timit-no_repeats
+# eval stems of `eval_dataset` (default `dataset`), restricted to `train_stems` if given; the dataset needs word_phonemic_detail and input_values like timit-no_repeats
 baselines:
   timit:
     dataset: data/timit-no_repeats
     eval_stems: resources/timit_stems.txt
+  librispeech:
+    dataset: data/librispeech-train-clean-100
+    train_stems: outputs/utts/train.txt
+    eval_dataset: data/librispeech-dev-clean
+    eval_stems: outputs/utts/dev.txt
+    refs: {dev: outputs/refs/dev, test: outputs/refs/test}

@@ -208,8 +208,8 @@ def read_stems(path):
     return set(Path(path).read_text().split()) if path else None
 
 
-def tune(train_dir, out, corpus, eval_stems=None):
-    train = load_utterances(train_dir, STEM_FUNCTIONS[corpus], exclude=read_stems(eval_stems))
+def tune(train_dir, out, corpus, eval_stems=None, train_stems=None):
+    train = load_utterances(train_dir, STEM_FUNCTIONS[corpus], keep=read_stems(train_stems), exclude=read_stems(eval_stems))
     streams = [training_stream(words) for _, words, _ in train]
     discount, losses = tune_discount(streams)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
@@ -245,10 +245,10 @@ def average_precision(labels, scores):
     return float((precision * hits).sum() / hits.sum())
 
 
-def export(train_dir, eval_dir, tune_json, out_dir, corpus, layers, eval_stems=None):
+def export(train_dir, eval_dir, tune_json, out_dir, corpus, layers, eval_stems=None, train_stems=None):
     stem_for = STEM_FUNCTIONS[corpus]
     eval_keep = read_stems(eval_stems)
-    train = load_utterances(train_dir, stem_for, exclude=eval_keep)
+    train = load_utterances(train_dir, stem_for, keep=read_stems(train_stems), exclude=eval_keep)
     evals = load_utterances(eval_dir, stem_for, keep=eval_keep, audio=True)
     streams = [training_stream(words) for _, words, _ in train]
     discount = json.loads(Path(tune_json).read_text())["discount"]
@@ -297,6 +297,7 @@ def main():
         cmd = sub.add_parser(name)
         cmd.add_argument("--corpus", choices=sorted(STEM_FUNCTIONS), required=True)
         cmd.add_argument("--train", type=Path, required=True, help="HF dataset dir the LM is estimated on")
+        cmd.add_argument("--train-stems", type=Path, default=None, help="train only on these stems; default all")
         cmd.add_argument("--eval-stems", type=Path, default=None,
                          help="stems to score; train utterances with these stems are excluded")
     sub.choices["tune"].add_argument("out", type=Path, help="tune.json")
@@ -307,9 +308,9 @@ def main():
     sub.choices["export"].add_argument("out_dir", type=Path)
     args = parser.parse_args()
     if args.command == "tune":
-        tune(args.train, args.out, args.corpus, args.eval_stems)
+        tune(args.train, args.out, args.corpus, args.eval_stems, args.train_stems)
     else:
-        export(args.train, args.eval, args.tune, args.out_dir, args.corpus, args.layers, args.eval_stems)
+        export(args.train, args.eval, args.tune, args.out_dir, args.corpus, args.layers, args.eval_stems, args.train_stems)
 
 
 if __name__ == "__main__":

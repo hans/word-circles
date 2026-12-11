@@ -47,7 +47,7 @@ wildcard_constraints:
     est="cpca|leace",
     layer=r"\d+",
     corpus="train|dev|timit",
-    bcorpus="timit",
+    bcorpus="timit|librispeech",
 
 
 rule all:
@@ -649,6 +649,17 @@ def baseline_dataset(corpus):
     return config["baselines"][corpus]["dataset"]
 
 
+def baseline_eval_dataset(corpus):
+    """The dataset to score: the config's `eval_dataset`, else the training `dataset` itself (TIMIT holds out stems)."""
+    return config["baselines"][corpus].get("eval_dataset", baseline_dataset(corpus))
+
+
+def baseline_train_stems(corpus):
+    """Stems the LM trains on: the config's `train_stems`, else [] (every utterance of the dataset)."""
+    stems = config["baselines"][corpus].get("train_stems")
+    return [stems] if stems else []
+
+
 def baseline_stems(corpus):
     return config["baselines"][corpus]["eval_stems"]
 
@@ -656,17 +667,22 @@ def baseline_stems(corpus):
 rule baselines_b3_tune:
     input:
         train=lambda w: baseline_dataset(w.bcorpus),
+        train_stems=lambda w: baseline_train_stems(w.bcorpus),
         stems=lambda w: baseline_stems(w.bcorpus),
     output:
         f"{OUT}/graded-baselines-{{bcorpus}}/b3_tune.json",
+    params:
+        train_stems=lambda w, input: f"--train-stems {input.train_stems[0]}" if input.train_stems else "",
     shell:
         "python -m word_circles.baselines tune --corpus {wildcards.bcorpus} --train {input.train}"
-        " --eval-stems {input.stems} {output}"
+        " {params.train_stems} --eval-stems {input.stems} {output}"
 
 
 rule baselines_graded:
     input:
         train=lambda w: baseline_dataset(w.bcorpus),
+        train_stems=lambda w: baseline_train_stems(w.bcorpus),
+        eval=lambda w: baseline_eval_dataset(w.bcorpus),
         stems=lambda w: baseline_stems(w.bcorpus),
         tune=f"{OUT}/graded-baselines-{{bcorpus}}/b3_tune.json",
     output:
@@ -677,9 +693,10 @@ rule baselines_graded:
     params:
         out_dir=lambda w, output: os.path.dirname(output[0]),
         layers=layers_csv(W2V2["layers"]),
+        train_stems=lambda w, input: f"--train-stems {input.train_stems[0]}" if input.train_stems else "",
     shell:
         "python -m word_circles.baselines export --corpus {wildcards.bcorpus} --train {input.train}"
-        " --eval {input.train} --eval-stems {input.stems} --tune {input.tune} --layers {params.layers}"
+        " {params.train_stems} --eval {input.eval} --eval-stems {input.stems} --tune {input.tune} --layers {params.layers}"
         " {params.out_dir}"
 
 
