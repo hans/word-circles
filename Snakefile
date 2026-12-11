@@ -47,6 +47,7 @@ wildcard_constraints:
     est="cpca|leace",
     layer=r"\d+",
     corpus="train|dev|timit",
+    bcorpus="timit",
 
 
 rule all:
@@ -66,6 +67,7 @@ rule all:
         f"{OUT}/reports/replication_report.ipynb",
         [f"{OUT}/tables/dissim_retune.csv"] if config["dissim"]["retune"] else [],
         expand(f"{GRADED_OUT}/roseg_{{est}}_frame_graded_scores.parquet", est=["cpca", "leace"]),
+        f"{OUT}/graded-baselines-timit/summary.json",
         [f"{W2V2_OUT}/parity.json"] if W2V2["reference_npz_dir"] else [],
 
 
@@ -640,6 +642,43 @@ rule roseg_graded:
     shell:
         "python -m word_circles.graded export {params.cache} {input.utts} {output}"
         " --subspaces {input.subspaces} --windows {input.windows}"
+
+
+def baseline_dataset(corpus):
+    return config["baselines"][corpus]["dataset"]
+
+
+def baseline_stems(corpus):
+    return config["baselines"][corpus]["eval_stems"]
+
+
+rule baselines_b3_tune:
+    input:
+        train=lambda w: baseline_dataset(w.bcorpus),
+        stems=lambda w: baseline_stems(w.bcorpus),
+    output:
+        f"{OUT}/graded-baselines-{{bcorpus}}/b3_tune.json",
+    shell:
+        "python -m word_circles.baselines tune --corpus {wildcards.bcorpus} --train {input.train}"
+        " --eval-stems {input.stems} {output}"
+
+
+rule baselines_b3_graded:
+    input:
+        train=lambda w: baseline_dataset(w.bcorpus),
+        stems=lambda w: baseline_stems(w.bcorpus),
+        tune=f"{OUT}/graded-baselines-{{bcorpus}}/b3_tune.json",
+    output:
+        f"{OUT}/graded-baselines-{{bcorpus}}/summary.json",
+        expand(f"{OUT}/graded-baselines-{{{{bcorpus}}}}/b3_{{kind}}_frame_graded_scores.parquet", kind=["prior", "posterior"]),
+        f"{OUT}/graded-baselines-{{bcorpus}}/b3_phones.parquet",
+    params:
+        out_dir=lambda w, output: os.path.dirname(output[0]),
+        layers=layers_csv(W2V2["layers"]),
+    shell:
+        "python -m word_circles.baselines export --corpus {wildcards.bcorpus} --train {input.train}"
+        " --eval {input.train} --eval-stems {input.stems} --tune {input.tune} --layers {params.layers}"
+        " {params.out_dir}"
 
 
 rule w2v2_parity:

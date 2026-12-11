@@ -94,3 +94,10 @@ w2v2:
     prominences: [0.0, 0.087, 0.175, 0.262, 0.349, 0.436, 0.524, 0.611, 0.698, 0.785, 0.873, 0.960, 1.047]
     thetas_over_pi: [0.0625, 0.125, 0.1875, 0.25, 0.333, 0.5, 0.667, 1.0]
     windows: [1, 2, 3, 4, 5, 6, 8, 10]
+
+# phonotactic (B3) baseline, one entry per corpus: the LM trains on `dataset` minus the eval stems and scores the
+# eval stems; the dataset needs word_phonemic_detail and input_values like timit-no_repeats
+baselines:
+  timit:
+    dataset: data/timit-no_repeats
+    eval_stems: resources/timit_stems.txt

@@ -1,0 +1,259 @@
+"""B3 sublexical phonotactic baseline: a phone 4-gram's word-boundary expectation, as graded scores.
+
+Utterances are phone streams with `#` after every word. For each phone x_t with oracle history h
+(the true earlier boundaries), the prior is P(# | h) and the posterior is P(# before x_t | h, x_t).
+Scores go out in the graded-score parquet layout of `word_circles.graded`.
+"""
+
+import argparse
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.stats import rankdata
+
+from word_circles.causal import timit_stem
+
+HOP = 320
+BOUNDARY = "#"
+START = "<s>"
+ORDER = 4
+DISCOUNTS = (0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95)
+HELD_OUT_FRACTION = 0.1
+COLUMNS = {"stem": "object", "frame": "int64", "graded_score": "float64", "layer": "int64"}
+STEM_FUNCTIONS = {"timit": timit_stem}
+
+
+def utterance_words(ex):
+    """The utterance's words as lists of (phone, start, stop): no `[SIL]`-style markers, empty words dropped."""
+    words = [[(p["phone"], p["start"], p["stop"]) for p in w if not p["phone"].startswith("[")]
+             for w in ex["word_phonemic_detail"]]
+    return [w for w in words if w]
+
+
+def training_stream(words, order=ORDER):
+    """`<s>` * (order - 1), then each word's phones followed by `#`."""
+    stream = [START] * (order - 1)
+    for word in words:
+        stream.extend(phone for phone, _, _ in word)
+        stream.append(BOUNDARY)
+    return stream
+
+
+class KneserNey:
+    """Interpolated Kneser-Ney n-gram over a closed vocabulary, with one fixed discount at every order."""
+
+    def __init__(self, streams, vocab, order=ORDER, discount=0.75):
+        self.vocab = list(vocab)
+        self.index = {s: i for i, s in enumerate(self.vocab)}
+        self.order = order
+        self.discount = discount
+        top = Counter(tuple(stream[i:i + order]) for stream in streams for i in range(len(stream) - order + 1))
+        self.counts = {order: self._by_context(top)}
+        for n in range(1, order):
+            # continuation count of an n-gram: the number of distinct words that precede it
+            distinct = {tuple(stream[i:i + n + 1]) for stream in streams for i in range(len(stream) - n)}
+            self.counts[n] = self._by_context(Counter(g[1:] for g in distinct))
+        self.totals = {n: {c: sum(ws.values()) for c, ws in by.items()} for n, by in self.counts.items()}
+        self._cache = {}
+
+    @staticmethod
+    def _by_context(counts):
+        by = defaultdict(dict)
+        for gram, c in counts.items():
+            if gram[-1] != START:  # padding is never predicted
+                by[gram[:-1]][gram[-1]] = c
+        return by
+
+    def distribution(self, history):
+        """P(. | history) over `vocab`, as a (V,) array that sums to 1."""
+        history = tuple(history[-(self.order - 1):])
+        if history not in self._cache:
+            p = np.full(len(self.vocab), 1 / len(self.vocab))
+            for n in range(1, self.order + 1):
+                context = history[len(history) - (n - 1):] if n > 1 else ()
+                words = self.counts[n].get(context)
+                if not words:
+                    continue
+                total = self.totals[n][context]
+                new = self.discount * len(words) / total * p
+                for w, c in words.items():
+                    new[self.index[w]] += (c - self.discount) / total
+                p = new
+            self._cache[history] = p
+        return self._cache[history]
+
+
+def phone_scores(model, words):
+    """Per-phone dicts (phone_idx, phone, start, stop, label, prior, posterior), excluding the utterance's first phone."""
+    hist = [START] * (model.order - 1)
+    rows, n = [], 0
+    for j, word in enumerate(words):
+        for i, (phone, start, stop) in enumerate(word):
+            n += 1
+            if j == 0 and i == 0:
+                hist.append(phone)
+                continue
+            p_h = model.distribution(hist)
+            prior = p_h[model.index[BOUNDARY]]
+            x = model.index[phone]
+            if i == 0:
+                hist.append(BOUNDARY)
+                joint = prior * model.distribution(hist)[x]
+                hist.append(phone)
+            else:
+                joint = prior * model.distribution(hist + [BOUNDARY])[x]
+                hist.append(phone)
+            rows.append({"phone_idx": n - 1, "phone": phone, "start": start, "stop": stop, "label": int(i == 0),
+                         "prior": prior, "posterior": joint / (joint + p_h[x])})
+    return rows
+
+
+def vocabulary(streams):
+    return sorted({s for stream in streams for s in stream} - {START})
+
+
+def held_out_log_loss(model, held_out_streams):
+    """Mean negative log-likelihood of every non-`<s>` symbol in the held-out streams."""
+    total, count = 0.0, 0
+    for stream in held_out_streams:
+        for t in range(model.order - 1, len(stream)):
+            if stream[t] == START:
+                continue
+            total -= np.log(model.distribution(stream[:t])[model.index[stream[t]]])
+            count += 1
+    return total / count
+
+
+def split_held_out(items, fraction=HELD_OUT_FRACTION):
+    """(fit, held_out): every k-th item is held out, so the split is deterministic."""
+    k = round(1 / fraction)
+    return [x for i, x in enumerate(items) if i % k], [x for i, x in enumerate(items) if i % k == 0]
+
+
+def tune_discount(streams, discounts=DISCOUNTS, order=ORDER):
+    """The discount minimising held-out log loss, and the loss at every discount."""
+    fit, held_out = split_held_out(streams)
+    vocab = vocabulary(streams)
+    losses = {d: held_out_log_loss(KneserNey(fit, vocab, order, d), held_out) for d in discounts}
+    return min(losses, key=losses.get), losses
+
+
+def load_utterances(dataset_dir, stem_for, keep=None, exclude=None, audio=False):
+    """[(stem, words, n_samples)] from an HF dataset, in dataset order; `keep` / `exclude` filter by stem."""
+    import datasets
+
+    columns = ["file", "id", "word_phonemic_detail"]
+    ds = datasets.load_from_disk(str(dataset_dir))
+    meta = ds.select_columns(columns)
+    out = []
+    for k, ex in enumerate(meta):
+        stem = stem_for(ex["file"], ex["id"])
+        if (keep is not None and stem not in keep) or (exclude is not None and stem in exclude):
+            continue
+        n_samples = len(ds[k]["input_values"]) if audio else None
+        out.append((stem, utterance_words(ex), n_samples))
+    return out
+
+
+def read_stems(path):
+    return set(Path(path).read_text().split()) if path else None
+
+
+def tune(train_dir, out, corpus, eval_stems=None):
+    train = load_utterances(train_dir, STEM_FUNCTIONS[corpus], exclude=read_stems(eval_stems))
+    streams = [training_stream(words) for _, words, _ in train]
+    discount, losses = tune_discount(streams)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    Path(out).write_text(json.dumps({"order": ORDER, "discount": discount, "n_train_utterances": len(train),
+                                     "held_out_log_loss": {str(d): v for d, v in losses.items()}}, indent=1) + "\n")
+
+
+def frame_span(start, stop, n_frames):
+    f0 = start // HOP
+    return f0, min(max(f0 + 1, stop // HOP), n_frames)
+
+
+def graded_frames(stem, spans, scores, n_frames, layers):
+    """Rows (stem, frame, graded_score, layer): each phone's score held over its frame span, later phones winning."""
+    held = np.full(n_frames, np.nan)
+    for (f0, f1), score in zip(spans, scores):
+        held[f0:f1] = score
+    frames = np.flatnonzero(~np.isnan(held))
+    return pd.concat([pd.DataFrame({"stem": stem, "frame": frames, "graded_score": held[frames], "layer": layer})
+                      for layer in layers], ignore_index=True)
+
+
+def auroc(labels, scores):
+    ranks = rankdata(scores)
+    n_pos = labels.sum()
+    return float((ranks[labels == 1].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * (len(labels) - n_pos)))
+
+
+def average_precision(labels, scores):
+    order = np.argsort(-scores, kind="stable")
+    hits = labels[order]
+    precision = np.cumsum(hits) / np.arange(1, len(hits) + 1)
+    return float((precision * hits).sum() / hits.sum())
+
+
+def export(train_dir, eval_dir, tune_json, out_dir, corpus, layers, eval_stems=None):
+    stem_for = STEM_FUNCTIONS[corpus]
+    eval_keep = read_stems(eval_stems)
+    train = load_utterances(train_dir, stem_for, exclude=eval_keep)
+    evals = load_utterances(eval_dir, stem_for, keep=eval_keep, audio=True)
+    streams = [training_stream(words) for _, words, _ in train]
+    discount = json.loads(Path(tune_json).read_text())["discount"]
+    model = KneserNey(streams, vocabulary(streams), ORDER, discount)
+
+    phones, frames = [], {"prior": [], "posterior": []}
+    for stem, words, n_samples in evals:
+        rows = phone_scores(model, words)
+        n_frames = n_samples // HOP
+        spans = [frame_span(r["start"], r["stop"], n_frames) for r in rows]
+        phones.extend({"stem": stem, **r} for r in rows)
+        for kind in frames:
+            frames[kind].append(graded_frames(stem, spans, [r[kind] for r in rows], n_frames, layers))
+    table = pd.DataFrame(phones)
+    table["gap"] = np.log(table["posterior"]) - np.log(table["prior"])
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    table.to_parquet(out_dir / "b3_phones.parquet", index=False)
+    for kind, parts in frames.items():
+        pd.concat(parts, ignore_index=True).astype(COLUMNS).to_parquet(
+            out_dir / f"b3_{kind}_frame_graded_scores.parquet", index=False)
+    labels = table["label"].to_numpy()
+    summary = {"n_train_utterances": len(train), "n_eval_utterances": len(evals), "discount": discount,
+               "n_eval_phones": len(table), "n_eval_boundaries": int(labels.sum())}
+    for kind in ("prior", "posterior", "gap"):
+        scores = table[kind].to_numpy()
+        summary[kind] = {"auroc": auroc(labels, scores), "ap": average_precision(labels, scores)}
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("tune", "export"):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--corpus", choices=sorted(STEM_FUNCTIONS), required=True)
+        cmd.add_argument("--train", type=Path, required=True, help="HF dataset dir the LM is estimated on")
+        cmd.add_argument("--eval-stems", type=Path, default=None,
+                         help="stems to score; train utterances with these stems are excluded")
+    sub.choices["tune"].add_argument("out", type=Path, help="tune.json")
+    sub.choices["export"].add_argument("--eval", type=Path, required=True, help="HF dataset dir to score")
+    sub.choices["export"].add_argument("--tune", type=Path, required=True, help="tune.json from `tune`")
+    sub.choices["export"].add_argument("--layers", type=lambda v: [int(x) for x in v.split(",")], required=True,
+                                        help="comma-separated layers; the score is written once per layer")
+    sub.choices["export"].add_argument("out_dir", type=Path)
+    args = parser.parse_args()
+    if args.command == "tune":
+        tune(args.train, args.out, args.corpus, args.eval_stems)
+    else:
+        export(args.train, args.eval, args.tune, args.out_dir, args.corpus, args.layers, args.eval_stems)
+
+
+if __name__ == "__main__":
+    main()
