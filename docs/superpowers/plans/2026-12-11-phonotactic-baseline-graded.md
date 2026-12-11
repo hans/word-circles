@@ -1,7 +1,7 @@
 # Phonotactic baselines (B3, B4) as graded scores — spec
 
-Status: final (2026-12-11). The only open item is the LibriSpeech stem function, which
-waits on the LibriSpeech dataset.
+Status: B3 implemented (2026-12-11); B4 not yet. The other open item is the LibriSpeech stem
+function, which waits on the LibriSpeech dataset.
 
 Implements B3 (sublexical phone 4-gram) and B4 (lexical cohort) from `2026-12-11-baselines.md`
 in their simplest form, and exports them in the graded-score parquet layout that abstractography
@@ -30,8 +30,12 @@ reads (`2026-10-22-roseg-graded-timit.md`).
 - **Training stream.** Each utterance is the sequence `<s> <s> <s> p p p # p p # … p #`.
   - `#` sits between words and at the end of the utterance. There is no `</s>`.
   - So `#` is the only non-phone token the LM can predict.
-- **LM.** Interpolated Kneser-Ney 4-gram with a fixed discount D = 0.75.
-  - Hand-written in numpy/`collections`, about 50 lines, with no new dependency.
+- **LM.** Interpolated Kneser-Ney 4-gram with one discount D at every order.
+  - D is tuned on the training set: every 10th training utterance is held out, and D is the
+    grid value (0.5 to 0.95) with the lowest held-out log loss over all non-padding symbols.
+    The LM is then refit on all training utterances. On TIMIT the tuned D is 0.7.
+  - Hand-written in numpy/`collections`, with no new dependency.
+  - Lower orders use continuation counts, and `<s>` padding is never predicted.
   - The full next-symbol distribution (about 40 symbols) is computed directly and checked
     to sum to 1.
 - **Scores for phone t.** Oracle history h is the preceding phones plus the true `#`s.
@@ -68,6 +72,7 @@ reads (`2026-10-22-roseg-graded-timit.md`).
 
 | file | contents |
 |---|---|
+| `b3_tune.json` | chosen D and the held-out log loss at every grid value |
 | `{b3,b4}_{prior,posterior}_frame_graded_scores.parquet` | `stem, frame, graded_score, layer` |
 | `{b3,b4}_phones.parquet` | one row per eval phone: `stem, phone_idx, phone, start, stop, label, prior, posterior, gap` (+ `fallback` for B4) |
 | `summary.json` | train/eval counts, B4 fallback rate, and AUROC/AP of each score against `label` (sanity check) |
@@ -89,9 +94,12 @@ The posterior is the main score. The priors are cheap to export as well.
 
 - `src/word_circles/baselines.py` holds the stream building, the KN LM, the cohort, the
   scoring and the export, behind a single `export` CLI.
-- One Snakefile rule, `baselines_graded`, parameterised by corpus. It runs on CPU.
+- Two Snakefile rules, parameterised by corpus (`baselines.<corpus>` in `config.yaml`), both
+  on CPU: `baselines_b3_tune` writes `b3_tune.json`, and `baselines_b3_graded` reads it and
+  writes the rest. The CLI has matching `tune` and `export` subcommands.
 - `tests/test_baselines.py`, on toy data:
   - KN distributions sum to 1.
+  - Tuning picks a grid value and the held-out split is deterministic.
   - The B3 posterior equals brute-force Bayes.
   - B4 hand-computed cases, including the fallback.
   - The frame layout matches the RSA binning.
