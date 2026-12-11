@@ -1,8 +1,9 @@
-"""B3 sublexical phonotactic baseline: a phone 4-gram's word-boundary expectation, as graded scores.
+"""B3 sublexical (phone 4-gram) and B4 lexical (cohort) word-boundary baselines, as graded scores.
 
 Utterances are phone streams with `#` after every word. For each phone x_t with oracle history h
-(the true earlier boundaries), the prior is P(# | h) and the posterior is P(# before x_t | h, x_t).
-Scores go out in the graded-score parquet layout of `word_circles.graded`.
+(the true earlier boundaries), the prior is the expectation that a word ends before x_t and the posterior is
+P(# before x_t | h, x_t). B3 reads them off a phone 4-gram; B4 off the training words that share the current
+word's prefix. Scores go out in the graded-score parquet layout of `word_circles.graded`.
 """
 
 import argparse
@@ -23,7 +24,14 @@ ORDER = 4
 DISCOUNTS = (0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95)
 HELD_OUT_FRACTION = 0.1
 COLUMNS = {"stem": "object", "frame": "int64", "graded_score": "float64", "layer": "int64"}
-STEM_FUNCTIONS = {"timit": timit_stem}
+
+
+def librispeech_stem(file, utt_id):
+    """The LibriSpeech utterance id, `<speaker>-<chapter>-<utterance>`, as the alignments and caches name it."""
+    return utt_id
+
+
+STEM_FUNCTIONS = {"timit": timit_stem, "librispeech": librispeech_stem}
 
 
 def utterance_words(ex):
@@ -109,6 +117,44 @@ def phone_scores(model, words):
             rows.append({"phone_idx": n - 1, "phone": phone, "start": start, "stop": stop, "label": int(i == 0),
                          "prior": prior, "posterior": joint / (joint + p_h[x])})
     return rows
+
+
+class Cohort:
+    """Training word tokens' pronunciations, counted by prefix."""
+
+    def __init__(self, tokens):
+        self.mass = Counter()
+        self.exact = Counter(tokens)
+        for token in tokens:
+            for k in range(1, len(token) + 1):
+                self.mass[token[:k]] += 1
+        self.n_tokens = len(tokens)
+
+    def p_init(self, phone):
+        return self.mass[(phone,)] / self.n_tokens
+
+
+def cohort_scores(cohort, words, fallback_rows):
+    """Per-phone dicts (prior, posterior, fallback) aligned with `phone_scores` rows, which supply the fallback values.
+
+    The prefix p is the phones since the last true boundary, so at a word-initial phone it is the previous word.
+    """
+    out, k = [], 0
+    for j, word in enumerate(words):
+        phones = tuple(phone for phone, _, _ in word)
+        for i, x in enumerate(phones):
+            if j == 0 and i == 0:
+                continue
+            p = tuple(q for q, _, _ in words[j - 1]) if i == 0 else phones[:i]
+            a = cohort.exact[p] * cohort.p_init(x)
+            b = cohort.mass[p + (x,)]
+            if cohort.mass[p] and a + b:
+                out.append({"prior": cohort.exact[p] / cohort.mass[p], "posterior": a / (a + b), "fallback": False})
+            else:
+                out.append({"prior": fallback_rows[k]["prior"], "posterior": fallback_rows[k]["posterior"],
+                            "fallback": True})
+            k += 1
+    return out
 
 
 def vocabulary(streams):
@@ -207,29 +253,40 @@ def export(train_dir, eval_dir, tune_json, out_dir, corpus, layers, eval_stems=N
     streams = [training_stream(words) for _, words, _ in train]
     discount = json.loads(Path(tune_json).read_text())["discount"]
     model = KneserNey(streams, vocabulary(streams), ORDER, discount)
+    cohort = Cohort([tuple(phone for phone, _, _ in word) for _, words, _ in train for word in words])
 
-    phones, frames = [], {"prior": [], "posterior": []}
+    phones = {"b3": [], "b4": []}
+    frames = {(m, kind): [] for m in phones for kind in ("prior", "posterior")}
     for stem, words, n_samples in evals:
-        rows = phone_scores(model, words)
+        b3 = phone_scores(model, words)
+        b4 = [{**r, **c} for r, c in zip(b3, cohort_scores(cohort, words, b3))]
         n_frames = n_samples // HOP
-        spans = [frame_span(r["start"], r["stop"], n_frames) for r in rows]
-        phones.extend({"stem": stem, **r} for r in rows)
-        for kind in frames:
-            frames[kind].append(graded_frames(stem, spans, [r[kind] for r in rows], n_frames, layers))
-    table = pd.DataFrame(phones)
-    table["gap"] = np.log(table["posterior"]) - np.log(table["prior"])
+        spans = [frame_span(r["start"], r["stop"], n_frames) for r in b3]
+        for name, rows in (("b3", b3), ("b4", b4)):
+            phones[name].extend({"stem": stem, **r} for r in rows)
+            for kind in ("prior", "posterior"):
+                frames[name, kind].append(graded_frames(stem, spans, [r[kind] for r in rows], n_frames, layers))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    table.to_parquet(out_dir / "b3_phones.parquet", index=False)
-    for kind, parts in frames.items():
-        pd.concat(parts, ignore_index=True).astype(COLUMNS).to_parquet(
-            out_dir / f"b3_{kind}_frame_graded_scores.parquet", index=False)
-    labels = table["label"].to_numpy()
-    summary = {"n_train_utterances": len(train), "n_eval_utterances": len(evals), "discount": discount,
-               "n_eval_phones": len(table), "n_eval_boundaries": int(labels.sum())}
-    for kind in ("prior", "posterior", "gap"):
-        scores = table[kind].to_numpy()
-        summary[kind] = {"auroc": auroc(labels, scores), "ap": average_precision(labels, scores)}
+    summary = {"n_train_utterances": len(train), "n_eval_utterances": len(evals), "discount": discount}
+    for name, rows in phones.items():
+        table = pd.DataFrame(rows)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            gap = np.log(table["posterior"]) - np.log(table["prior"])
+        table["gap"] = gap.where(np.isfinite(gap))  # a zero prior or posterior has no finite log ratio
+        table.to_parquet(out_dir / f"{name}_phones.parquet", index=False)
+        labels = table["label"].to_numpy()
+        summary.update({"n_eval_phones": len(table), "n_eval_boundaries": int(labels.sum())})
+        summary[name] = {kind: {"auroc": auroc(labels, scores), "ap": average_precision(labels, scores)}
+                         for kind in ("prior", "posterior", "gap")
+                         for scores in [np.nan_to_num(table[kind].to_numpy(), nan=-np.inf)]}
+        if name == "b4":
+            fallback = table["fallback"].to_numpy()
+            summary[name]["fallback_rate"] = float(fallback.mean())
+            summary[name]["fallback_rate_at_boundaries"] = float(fallback[labels == 1].mean())
+        for kind in ("prior", "posterior"):
+            pd.concat(frames[name, kind], ignore_index=True).astype(COLUMNS).to_parquet(
+                out_dir / f"{name}_{kind}_frame_graded_scores.parquet", index=False)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
 
 

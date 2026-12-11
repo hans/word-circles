@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
-from word_circles.baselines import (BOUNDARY, HOP, START, KneserNey, auroc, average_precision, frame_span,
-                                    graded_frames, phone_scores, split_held_out, training_stream, tune_discount,
-                                    utterance_words, vocabulary)
+from word_circles.baselines import (BOUNDARY, HOP, START, Cohort, KneserNey, auroc, average_precision, cohort_scores,
+                                    frame_span, graded_frames, phone_scores, split_held_out, training_stream,
+                                    tune_discount, utterance_words, vocabulary)
 
 
 def word(*phones):
@@ -93,3 +93,43 @@ def test_auroc_and_ap_on_a_perfect_ranking():
     assert auroc(labels, scores) == 1.0
     assert average_precision(labels, scores) == 1.0
     assert HOP == 320
+
+
+def tokens(corpus):
+    return [tuple(p for p, _, _ in w) for words in corpus for w in words]
+
+
+def test_cohort_counts_prefix_mass_and_exact_words():
+    cohort = Cohort(tokens([[word("A", "B"), word("A", "B", "C"), word("A")]]))
+    assert cohort.mass[("A",)] == 3 and cohort.mass[("A", "B")] == 2 and cohort.mass[("A", "B", "C")] == 1
+    assert cohort.exact[("A", "B")] == 1 and cohort.exact[("A",)] == 1 and cohort.n_tokens == 3
+    assert cohort.p_init("A") == 1 and cohort.p_init("B") == 0
+
+
+def test_cohort_scores_by_hand():
+    cohort = Cohort(tokens([[word("A", "B"), word("A", "B", "C"), word("C")]]))
+    words = [word("A", "B"), word("C"), word("A", "B", "C")]
+    b3 = [{"prior": -1, "posterior": -2}] * 4
+    got = cohort_scores(cohort, words, b3)
+    # phone B after prefix (A,): cohort {AB, ABC}; exact(A)=0, so a = 0, b = mass(AB) = 2
+    assert got[0] == {"prior": 0, "posterior": 0, "fallback": False}
+    # C after prefix (A,B): exact = 1, mass = 2; a = 1 * P_init(C) = 1/3, b = mass(ABC) = 1
+    assert got[1]["prior"] == pytest.approx(0.5)
+    assert got[1]["posterior"] == pytest.approx((1 / 3) / (1 / 3 + 1))
+    assert not got[1]["fallback"]
+
+
+def test_cohort_word_initial_phone_uses_the_previous_word_as_prefix():
+    cohort = Cohort(tokens([[word("A", "B"), word("A", "B", "C"), word("C")]]))
+    got = cohort_scores(cohort, [word("A", "B"), word("C")], [{"prior": -1, "posterior": -2}] * 2)
+    assert got[1]["prior"] == pytest.approx(0.5)  # p = (A, B)
+    assert got[1]["posterior"] == pytest.approx((1 / 3) / (1 / 3 + 1))
+
+
+def test_cohort_falls_back_to_b3_on_oov_prefix_and_empty_extension():
+    cohort = Cohort(tokens([[word("A", "B")]]))
+    b3 = [{"prior": 0.1, "posterior": 0.2}, {"prior": 0.3, "posterior": 0.4}]
+    got = cohort_scores(cohort, [word("Z", "B", "A")], b3)  # prefix (Z,) is OOV; (Z,B) too
+    assert got == [{"prior": 0.1, "posterior": 0.2, "fallback": True}, {"prior": 0.3, "posterior": 0.4, "fallback": True}]
+    # known prefix (A,), but no word continues it with C and (A,) is not a word: a + b = 0
+    assert cohort_scores(cohort, [word("A", "C")], b3[:1])[0]["fallback"]

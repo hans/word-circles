@@ -1,0 +1,184 @@
+"""Boundary P/R/F1, over-segmentation, R-value and token F1 for the B3/B4 baselines.
+
+A baseline score is one number per phone. Peak picking turns it into boundaries: a phone starts a word where its
+score reaches a threshold and, with `peak` on, is a local maximum among its neighbouring phones. The threshold and
+`peak` are tuned on dev R-value (no utterance left without boundaries, ties to grid order), as for RoSeg, then
+scored on test through the same pinned evaluator.
+"""
+
+import argparse
+import csv
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from word_circles.evaluation import score_boundaries
+
+SAMPLE_RATE = 16_000
+THRESHOLD_QUANTILES = np.linspace(0.5, 0.99, 50)
+SCORES = ("prior", "posterior", "gap")
+
+
+def split_stems(stems):
+    """Alternate the sorted stems between dev and test: a deterministic split for a corpus without one."""
+    ordered = sorted(stems)
+    return ordered[0::2], ordered[1::2]
+
+
+def textgrid_text(intervals, xmax):
+    """A one-tier `words` TextGrid; `intervals` are (xmin, xmax, text) and cover [0, xmax]."""
+    lines = ['File type = "ooTextFile"', 'Object class = "TextGrid"', "", "xmin = 0.0", f"xmax = {xmax!r}",
+             "tiers? <exists>", "size = 1", "item []:", "\titem [1]:", '\t\tclass = "IntervalTier"',
+             '\t\tname = "words"', "\t\txmin = 0.0", f"\t\txmax = {xmax!r}", f"\t\tintervals: size = {len(intervals)}"]
+    for i, (lo, hi, text) in enumerate(intervals, 1):
+        lines += [f"\t\tintervals [{i}]:", f"\t\t\txmin = {lo!r}", f"\t\t\txmax = {hi!r}", f'\t\t\ttext = "{text}"']
+    return "\n".join(lines) + "\n"
+
+
+def words_tier(word_detail, end):
+    """(xmin, xmax, text) intervals in seconds over [0, end], with an empty-text interval for every gap."""
+    intervals, t = [], 0.0
+    for start, stop, text in zip(word_detail["start"], word_detail["stop"], word_detail["utterance"]):
+        lo, hi = start / SAMPLE_RATE, stop / SAMPLE_RATE
+        if lo > t:
+            intervals.append((t, lo, ""))
+        intervals.append((lo, hi, text))
+        t = hi
+    if end > t:
+        intervals.append((t, end, ""))
+    return intervals
+
+
+def timit_refs(dataset_dir, stems_path, out_dir):
+    """Write `words` TextGrids for the dataset's utterances in `stems_path`, split into out_dir/{dev,test}."""
+    import datasets
+
+    from word_circles.causal import timit_stem
+
+    keep = set(Path(stems_path).read_text().split())
+    ds = datasets.load_from_disk(str(dataset_dir)).select_columns(["file", "id", "word_detail", "phonetic_detail"])
+    tiers = {}
+    for ex in ds:
+        stem = timit_stem(ex["file"], ex["id"])
+        if stem in keep:
+            end = max(ex["phonetic_detail"]["stop"][-1], ex["word_detail"]["stop"][-1]) / SAMPLE_RATE
+            tiers[stem] = (words_tier(ex["word_detail"], end), end)
+    if set(tiers) != keep:
+        raise ValueError(f"{len(keep - set(tiers))} stems in {stems_path} are not in {dataset_dir}")
+    for split, split_stems_ in zip(("dev", "test"), split_stems(tiers)):
+        (Path(out_dir) / split).mkdir(parents=True, exist_ok=True)
+        for stem in split_stems_:
+            intervals, end = tiers[stem]
+            (Path(out_dir) / split / f"{stem}.TextGrid").write_text(textgrid_text(intervals, end))
+
+
+def threshold_grid(scores):
+    """Thresholds at the quantiles of the dev scores, each once; non-finite scores are ignored."""
+    finite = scores[np.isfinite(scores)]
+    return sorted(set(np.quantile(finite, THRESHOLD_QUANTILES).tolist()))
+
+
+def pick_boundaries(table, score, threshold, peak):
+    """{stem: onset times (s) of the phones whose score reaches `threshold`, and is a local peak if `peak`}."""
+    predictions = {}
+    for stem, rows in table.groupby("stem", sort=False):
+        rows = rows.sort_values("phone_idx")
+        s = rows[score].to_numpy(dtype=float)
+        s = np.where(np.isfinite(s), s, -np.inf)
+        hit = s >= threshold
+        if peak:
+            before = np.concatenate([[-np.inf], s[:-1]])
+            after = np.concatenate([s[1:], [-np.inf]])
+            hit &= (s > before) & (s >= after)
+        predictions[stem] = (rows["start"].to_numpy()[hit] / SAMPLE_RATE).tolist()
+    return predictions
+
+
+def restrict(table, ref_dir):
+    stems = {p.stem for p in Path(ref_dir).glob("*.TextGrid")}
+    return table[table["stem"].isin(stems)]
+
+
+def evaluate(table, score, threshold, peak, ref_dir, evaluator_dir):
+    with tempfile.TemporaryDirectory() as work:
+        result = score_boundaries(pick_boundaries(restrict(table, ref_dir), score, threshold, peak), ref_dir,
+                                  evaluator_dir, Path(work) / "pred")
+    return {**result.scores, "n_empty": len(result.empty)}
+
+
+def select(rows):
+    """Best dev R-value among configs that leave no utterance empty; the first of equal maxima."""
+    eligible = [r for r in rows if r["n_empty"] == 0]
+    if not eligible:
+        raise ValueError("no eligible config: every config leaves some utterance without boundaries")
+    return max(eligible, key=lambda r: r["R"])
+
+
+def tune(table, score, dev_ref_dir, evaluator_dir):
+    """Dev rows for every (threshold, peak) config, in grid order."""
+    dev = restrict(table, dev_ref_dir)
+    rows = []
+    for peak in (False, True):
+        for threshold in threshold_grid(dev[score].to_numpy(dtype=float)):
+            rows.append({"param_id": len(rows), "threshold": threshold, "peak": peak,
+                         **evaluate(table, score, threshold, peak, dev_ref_dir, evaluator_dir)})
+    return rows
+
+
+def write_rows(rows, path):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def report(phones, dev_ref_dir, test_ref_dir, evaluator_dir, out_dir):
+    """Tune each score on dev, then score dev and test. `phones` maps a model name to its phones parquet."""
+    out_dir = Path(out_dir)
+    summary = []
+    for model, path in phones.items():
+        table = pd.read_parquet(path)
+        for score in SCORES:
+            rows = tune(table, score, dev_ref_dir, evaluator_dir)
+            write_rows(rows, out_dir / "boundary_eval" / f"{model}_{score}_dev_grid.csv")
+            try:
+                best = select(rows)
+            except ValueError:
+                print(f"{model} {score}: no eligible config, skipped")
+                continue
+            for split, ref_dir in (("dev", dev_ref_dir), ("test", test_ref_dir)):
+                result = best if split == "dev" else evaluate(table, score, best["threshold"], best["peak"],
+                                                              ref_dir, evaluator_dir)
+                summary.append({"model": model, "score": score, "split": split, "threshold": best["threshold"],
+                                "peak": best["peak"],
+                                **{k: result[k] for k in ("precision", "recall", "F1", "OS", "R", "token_precision",
+                                                          "token_recall", "token_F1", "n_empty")}})
+    write_rows(summary, out_dir / "boundary_scores.csv")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    refs = sub.add_parser("timit-refs", help="words-tier TextGrids for TIMIT, split into dev and test")
+    refs.add_argument("dataset", type=Path)
+    refs.add_argument("stems", type=Path)
+    refs.add_argument("out_dir", type=Path)
+    rep = sub.add_parser("report", help="tune on dev, score dev and test")
+    rep.add_argument("--phones", type=Path, nargs="+", required=True, help="{model}_phones.parquet files")
+    rep.add_argument("--dev-refs", type=Path, required=True)
+    rep.add_argument("--test-refs", type=Path, required=True)
+    rep.add_argument("--evaluator", type=Path, required=True)
+    rep.add_argument("out_dir", type=Path)
+    args = parser.parse_args()
+    if args.command == "timit-refs":
+        timit_refs(args.dataset, args.stems, args.out_dir)
+    else:
+        phones = {p.name.removesuffix("_phones.parquet"): p for p in args.phones}
+        report(phones, args.dev_refs, args.test_refs, args.evaluator, args.out_dir)
+
+
+if __name__ == "__main__":
+    main()

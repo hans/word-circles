@@ -68,6 +68,7 @@ rule all:
         [f"{OUT}/tables/dissim_retune.csv"] if config["dissim"]["retune"] else [],
         expand(f"{GRADED_OUT}/roseg_{{est}}_frame_graded_scores.parquet", est=["cpca", "leace"]),
         f"{OUT}/graded-baselines-timit/summary.json",
+        f"{OUT}/graded-baselines-timit/boundary_scores.csv",
         [f"{W2V2_OUT}/parity.json"] if W2V2["reference_npz_dir"] else [],
 
 
@@ -663,15 +664,16 @@ rule baselines_b3_tune:
         " --eval-stems {input.stems} {output}"
 
 
-rule baselines_b3_graded:
+rule baselines_graded:
     input:
         train=lambda w: baseline_dataset(w.bcorpus),
         stems=lambda w: baseline_stems(w.bcorpus),
         tune=f"{OUT}/graded-baselines-{{bcorpus}}/b3_tune.json",
     output:
         f"{OUT}/graded-baselines-{{bcorpus}}/summary.json",
-        expand(f"{OUT}/graded-baselines-{{{{bcorpus}}}}/b3_{{kind}}_frame_graded_scores.parquet", kind=["prior", "posterior"]),
-        f"{OUT}/graded-baselines-{{bcorpus}}/b3_phones.parquet",
+        expand(f"{OUT}/graded-baselines-{{{{bcorpus}}}}/{{model}}_{{kind}}_frame_graded_scores.parquet",
+               model=["b3", "b4"], kind=["prior", "posterior"]),
+        expand(f"{OUT}/graded-baselines-{{{{bcorpus}}}}/{{model}}_phones.parquet", model=["b3", "b4"]),
     params:
         out_dir=lambda w, output: os.path.dirname(output[0]),
         layers=layers_csv(W2V2["layers"]),
@@ -679,6 +681,41 @@ rule baselines_b3_graded:
         "python -m word_circles.baselines export --corpus {wildcards.bcorpus} --train {input.train}"
         " --eval {input.train} --eval-stems {input.stems} --tune {input.tune} --layers {params.layers}"
         " {params.out_dir}"
+
+
+def baseline_refs(corpus, split):
+    """Reference TextGrids for a baseline corpus: the config's `refs`, else the ones generated from the dataset."""
+    return config["baselines"][corpus].get("refs", {}).get(split, f"{OUT}/graded-baselines-{corpus}/refs/{split}")
+
+
+rule baselines_timit_refs:
+    """`words` TextGrids from TIMIT's word times, the eval stems alternating between dev (tuning) and test."""
+    input:
+        dataset=lambda w: baseline_dataset("timit"),
+        stems=lambda w: baseline_stems("timit"),
+    output:
+        dev=directory(f"{OUT}/graded-baselines-timit/refs/dev"),
+        test=directory(f"{OUT}/graded-baselines-timit/refs/test"),
+    params:
+        out_dir=lambda w, output: os.path.dirname(output.dev),
+    shell:
+        "python -m word_circles.baseline_eval timit-refs {input.dataset} {input.stems} {params.out_dir}"
+
+
+rule baselines_boundary_scores:
+    """Boundary P/R/F1, OS, R-value and token F1 of B3/B4 (prior, posterior, gap) tuned on dev, scored on dev and test."""
+    input:
+        phones=expand(f"{OUT}/graded-baselines-{{{{bcorpus}}}}/{{model}}_phones.parquet", model=["b3", "b4"]),
+        dev_refs=lambda w: baseline_refs(w.bcorpus, "dev"),
+        test_refs=lambda w: baseline_refs(w.bcorpus, "test"),
+        evaluator=f"{TP}/evaluation",
+    output:
+        f"{OUT}/graded-baselines-{{bcorpus}}/boundary_scores.csv",
+    params:
+        out_dir=lambda w, output: os.path.dirname(output[0]),
+    shell:
+        "python -m word_circles.baseline_eval report --phones {input.phones} --dev-refs {input.dev_refs}"
+        " --test-refs {input.test_refs} --evaluator {input.evaluator} {params.out_dir}"
 
 
 rule w2v2_parity:
