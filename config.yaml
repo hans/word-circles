@@ -107,3 +107,11 @@ baselines:
     eval_dataset: data/librispeech-dev-clean
     eval_stems: outputs/utts/dev.txt
     refs: {dev: outputs/refs/dev, test: outputs/refs/test}
+
+# abstractography's norm-trajectory, dissimilarity and RSA measures on the w2v2 dev sample (the RoSeg W-tuning
+# sample), from the causal dev cache. `dir` is a clone of github.com/ruca-boka/abstractography.
+abstractography:
+  dir: abstractography
+  dataset: data/librispeech-dev-clean
+  # boundary match tolerance (s), as in abstractography's TIMIT runs
+  tol: 0.050
