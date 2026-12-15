@@ -23,7 +23,6 @@ W2V2_OUT = f"{OUT}/w2v2{W2V2_OUT_TAG}"
 GRADED_OUT = f"{OUT}/graded{W2V2_OUT_TAG}"
 ABST = config["abstractography"]
 ABST_OUT = f"{W2V2_OUT}/abstractography"
-ABST_RUN = "dev"
 W2V2_PEAK = "" if W2V2["peak_normalise"] is None else f"--peak {W2V2['peak_normalise']}"
 
 
@@ -49,9 +48,10 @@ wildcard_constraints:
     seed=r"\d+",
     est="cpca|leace",
     layer=r"\d+",
-    corpus="train|dev|timit",
+    corpus="train|dev|devfull|timit",
     bcorpus="timit|librispeech",
     metric_type="dissimilarity|norm_trajectory",
+    sample="dev|devfull",
 
 
 rule all:
@@ -539,6 +539,16 @@ rule w2v2_select_dev:
         " --n-utts {W2V2[n_utts][dev]} --seed {W2V2[seed]}"
 
 
+rule w2v2_select_devfull:
+    """All of dev-clean, for abstractography's measures on the whole split (`dev` stays the W-tuning sample)."""
+    input:
+        f"{OUT}/utts/dev.txt",
+    output:
+        f"{W2V2_OUT}/utts/devfull.txt",
+    shell:
+        "python -m word_circles.causal select-first {input} {output}"
+
+
 rule w2v2_select_timit:
     input:
         dataset=W2V2["timit_dataset"],
@@ -552,7 +562,7 @@ rule w2v2_select_timit:
 
 rule w2v2_extract:
     input:
-        source=lambda w: W2V2["timit_dataset"] if w.corpus == "timit" else f"{DATA}/audio/{w.corpus}",
+        source=lambda w: W2V2["timit_dataset"] if w.corpus == "timit" else f"{DATA}/audio/{w.corpus.removesuffix('full')}",
         utts=f"{W2V2_OUT}/utts/{{corpus}}.txt",
     output:
         manifest=w2v2_cache("{corpus}"),
@@ -753,35 +763,37 @@ rule w2v2_parity:
         " --layers {params.layers}"
 
 
-# ── abstractography's measures on the LibriSpeech dev sample ──────────────────
-# Norm trajectory, dissimilarity and RSA prototype scores with abstractography's own scripts, on the w2v2 dev
-# sample RoSeg tunes W on, from the same causal features. Each script runs through `word_circles.abstractography
-# run`, which registers the sample in abstractography's DATASETS; outputs follow its `<run>_<method>` layout.
+# ── abstractography's measures on LibriSpeech dev ────────────────────────────
+# Norm trajectory, dissimilarity and RSA prototype scores with abstractography's own scripts, from the causal
+# features, on a {sample}: `dev`, the w2v2 dev sample RoSeg tunes W on, or `devfull`, all of dev-clean. Each script
+# runs through `word_circles.abstractography run`, which registers the sample in abstractography's DATASETS; outputs
+# follow its `<run>_<method>` layout with the sample as the run name.
 
 
 def abst_run(script):
-    return (f"python -m word_circles.abstractography run --dataset-name {ABST['dataset_name']}"
-            f" --word-csv {ABST_OUT}/words.csv --phones {ABST_OUT}/dataset {ABST['dir']}/{script} --")
+    return lambda w: (f"python -m word_circles.abstractography run --dataset-name {ABST['dataset_name']}"
+                      f" --word-csv {ABST_OUT}/{w.sample}_inputs/words.csv --phones {ABST_OUT}/{w.sample}_inputs/dataset"
+                      f" {ABST['dir']}/{script} --")
 
 
 rule abst_inputs:
     input:
         dataset=ABST["dataset"],
-        utts=f"{W2V2_OUT}/utts/dev.txt",
+        utts=f"{W2V2_OUT}/utts/{{sample}}.txt",
     output:
-        dataset=directory(f"{ABST_OUT}/dataset"),
-        words=f"{ABST_OUT}/words.csv",
+        dataset=directory(f"{ABST_OUT}/{{sample}}_inputs/dataset"),
+        words=f"{ABST_OUT}/{{sample}}_inputs/words.csv",
     shell:
         "python -m word_circles.abstractography inputs {input.dataset} {input.utts} {output.dataset} {output.words}"
 
 
 rule abst_features:
     input:
-        manifest=w2v2_cache("dev"),
-        h5=w2v2_cache("dev", "features.h5"),
-        dataset=f"{ABST_OUT}/dataset",
+        manifest=w2v2_cache("{sample}"),
+        h5=w2v2_cache("{sample}", "features.h5"),
+        dataset=f"{ABST_OUT}/{{sample}}_inputs/dataset",
     output:
-        directory(w2v2_cache("dev", "abstractography-npz")),
+        directory(w2v2_cache("{sample}", "abstractography-npz")),
     params:
         cache=lambda w, input: os.path.dirname(input.manifest),
         layers=layers_csv(W2V2["layers"]),
@@ -794,36 +806,36 @@ rule abst_wb_classifier:
     """Per-layer grid search of metric, W and prominence on a 20% dev split (`wb_classifier.py` appends `_<type>_hard`)."""
     input:
         script=f"{ABST['dir']}/wb_classifier.py",
-        features=w2v2_cache("dev", "abstractography-npz"),
-        words=f"{ABST_OUT}/words.csv",
-        dataset=f"{ABST_OUT}/dataset",
+        features=w2v2_cache("{sample}", "abstractography-npz"),
+        words=f"{ABST_OUT}/{{sample}}_inputs/words.csv",
+        dataset=f"{ABST_OUT}/{{sample}}_inputs/dataset",
     output:
-        f"{ABST_OUT}/{ABST_RUN}_{{metric_type}}_hard/grid_search_per_layer.csv",
+        f"{ABST_OUT}/{{sample}}_{{metric_type}}_hard/grid_search_per_layer.csv",
     log:
-        f"{ABST_OUT}/logs/wbc_{{metric_type}}.log",
+        f"{ABST_OUT}/logs/{{sample}}_wbc_{{metric_type}}.log",
     params:
         run=abst_run("wb_classifier.py"),
     shell:
         "{params.run} --feature_dir {input.features} --mode hard --metric_type {wildcards.metric_type}"
-        " --tol {ABST[tol]} --out_dir {ABST_OUT}/{ABST_RUN} > {log} 2>&1"
+        " --tol {ABST[tol]} --out_dir {ABST_OUT}/{wildcards.sample} > {log} 2>&1"
 
 
 rule abst_rsa:
     """Frame-level RSA prototype scores, prototypes from 5-fold CV over the sample."""
     input:
         script=f"{ABST['dir']}/rsa_wbc.py",
-        features=w2v2_cache("dev", "abstractography-npz"),
-        words=f"{ABST_OUT}/words.csv",
-        dataset=f"{ABST_OUT}/dataset",
+        features=w2v2_cache("{sample}", "abstractography-npz"),
+        words=f"{ABST_OUT}/{{sample}}_inputs/words.csv",
+        dataset=f"{ABST_OUT}/{{sample}}_inputs/dataset",
     output:
-        scores=f"{ABST_OUT}/{ABST_RUN}_rsa_fivefold_frame_threshold/rsa_wbc_frame_graded_scores.parquet",
-        best=f"{ABST_OUT}/{ABST_RUN}_rsa_fivefold_frame_threshold/rsa_wbc_best.json",
+        scores=f"{ABST_OUT}/{{sample}}_rsa_fivefold_frame_threshold/rsa_wbc_frame_graded_scores.parquet",
+        best=f"{ABST_OUT}/{{sample}}_rsa_fivefold_frame_threshold/rsa_wbc_best.json",
     log:
-        f"{ABST_OUT}/logs/rsa.log",
+        f"{ABST_OUT}/logs/{{sample}}_rsa.log",
     params:
         run=abst_run("rsa_wbc.py"),
     shell:
-        "{params.run} --feature_dir {input.features} --out_dir {ABST_OUT}/{ABST_RUN} --tol {ABST[tol]}"
+        "{params.run} --feature_dir {input.features} --out_dir {ABST_OUT}/{wildcards.sample} --tol {ABST[tol]}"
         " --collect_token_records --collect_graded_scores --granularity frame --frame_extraction threshold > {log} 2>&1"
 
 
@@ -831,18 +843,18 @@ rule abst_graded_metrics:
     """Each measure at its best-F1 config, z-scored over the sample, with their per-sentence lagged cross-correlations."""
     input:
         script=f"{ABST['dir']}/graded_metrics.py",
-        features=w2v2_cache("dev", "abstractography-npz"),
-        words=f"{ABST_OUT}/words.csv",
-        dataset=f"{ABST_OUT}/dataset",
-        dissim=f"{ABST_OUT}/{ABST_RUN}_dissimilarity_hard/grid_search_per_layer.csv",
-        normtraj=f"{ABST_OUT}/{ABST_RUN}_norm_trajectory_hard/grid_search_per_layer.csv",
-        rsa_best=f"{ABST_OUT}/{ABST_RUN}_rsa_fivefold_frame_threshold/rsa_wbc_best.json",
-        rsa_scores=f"{ABST_OUT}/{ABST_RUN}_rsa_fivefold_frame_threshold/rsa_wbc_frame_graded_scores.parquet",
+        features=w2v2_cache("{sample}", "abstractography-npz"),
+        words=f"{ABST_OUT}/{{sample}}_inputs/words.csv",
+        dataset=f"{ABST_OUT}/{{sample}}_inputs/dataset",
+        dissim=f"{ABST_OUT}/{{sample}}_dissimilarity_hard/grid_search_per_layer.csv",
+        normtraj=f"{ABST_OUT}/{{sample}}_norm_trajectory_hard/grid_search_per_layer.csv",
+        rsa_best=f"{ABST_OUT}/{{sample}}_rsa_fivefold_frame_threshold/rsa_wbc_best.json",
+        rsa_scores=f"{ABST_OUT}/{{sample}}_rsa_fivefold_frame_threshold/rsa_wbc_frame_graded_scores.parquet",
     output:
-        f"{ABST_OUT}/{ABST_RUN}_graded_metrics/graded_metrics_frame_arrays.npz",
-        f"{ABST_OUT}/{ABST_RUN}_graded_metrics/graded_metrics_xcorr_summary.csv",
+        f"{ABST_OUT}/{{sample}}_graded_metrics/graded_metrics_frame_arrays.npz",
+        f"{ABST_OUT}/{{sample}}_graded_metrics/graded_metrics_xcorr_summary.csv",
     log:
-        f"{ABST_OUT}/logs/graded_metrics.log",
+        f"{ABST_OUT}/logs/{{sample}}_graded_metrics.log",
     threads: 8
     params:
         run=abst_run("graded_metrics.py"),

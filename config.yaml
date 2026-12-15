@@ -108,8 +108,8 @@ baselines:
     eval_stems: outputs/utts/dev.txt
     refs: {dev: outputs/refs/dev, test: outputs/refs/test}
 
-# abstractography's norm-trajectory, dissimilarity and RSA measures on the w2v2 dev sample (the RoSeg W-tuning
-# sample), from the causal dev cache. `dir` is a clone of github.com/ruca-boka/abstractography.
+# abstractography's norm-trajectory, dissimilarity and RSA measures on LibriSpeech dev from the causal features:
+# the w2v2 dev sample (the RoSeg W-tuning sample, `dev`) or all of dev-clean (`devfull`). `dir` is a clone of github.com/ruca-boka/abstractography.
 abstractography:
   dir: abstractography
   dataset: data/librispeech-dev-clean
