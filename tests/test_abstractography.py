@@ -1,3 +1,5 @@
+import json
+
 import datasets
 import numpy as np
 import pandas as pd
@@ -48,8 +50,10 @@ def test_features_load_with_abstractographys_reader(tmp_path):
     rng = np.random.default_rng(0)
     outputs = {i: [rng.standard_normal((n, 4)).astype(np.float32) for _ in range(3)] for i, n in zip(IDS, (5, 3))}
     write_h5_cache(lambda i: outputs[i], [(i, i) for i in IDS], 2, tmp_path / "cache", [0, 1, 2], {})
-    write_features(tmp_path / "cache", dataset(tmp_path), tmp_path / "npz", [0, 1, 2])
+    write_features(tmp_path / "cache", dataset(tmp_path), tmp_path / "npz", [0, 1, 2], "facebook/wav2vec2-base-960h",
+                   "librispeech-dev")
     for utt_id, stem in zip(IDS, STEMS):
         # wbc_utils.load_all_features
         loaded = np.load(tmp_path / "npz" / f"{stem}.npz", allow_pickle=True)["arr_0"].item()["features"]
         np.testing.assert_array_equal(loaded, np.stack(outputs[utt_id]))
+    assert json.loads((tmp_path / "npz" / "config.json").read_text())["dataset"] == "librispeech-dev"

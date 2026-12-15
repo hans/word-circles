@@ -22,7 +22,8 @@ W2V2_OUT_TAG = f"-{W2V2_MODEL}{W2V2_TAG}"
 W2V2_OUT = f"{OUT}/w2v2{W2V2_OUT_TAG}"
 GRADED_OUT = f"{OUT}/graded{W2V2_OUT_TAG}"
 ABST = config["abstractography"]
-ABST_OUT = f"{W2V2_OUT}/abstractography/dev"
+ABST_OUT = f"{W2V2_OUT}/abstractography"
+ABST_RUN = "dev"
 W2V2_PEAK = "" if W2V2["peak_normalise"] is None else f"--peak {W2V2['peak_normalise']}"
 
 
@@ -754,7 +755,13 @@ rule w2v2_parity:
 
 # ── abstractography's measures on the LibriSpeech dev sample ──────────────────
 # Norm trajectory, dissimilarity and RSA prototype scores with abstractography's own scripts, on the w2v2 dev
-# sample RoSeg tunes W on, from the same causal features.
+# sample RoSeg tunes W on, from the same causal features. Each script runs through `word_circles.abstractography
+# run`, which registers the sample in abstractography's DATASETS; outputs follow its `<run>_<method>` layout.
+
+
+def abst_run(script):
+    return (f"python -m word_circles.abstractography run --dataset-name {ABST['dataset_name']}"
+            f" --word-csv {ABST_OUT}/words.csv --phones {ABST_OUT}/dataset {ABST['dir']}/{script} --")
 
 
 rule abst_inputs:
@@ -780,6 +787,7 @@ rule abst_features:
         layers=layers_csv(W2V2["layers"]),
     shell:
         "python -m word_circles.abstractography features {params.cache} {input.dataset} {output} --layers {params.layers}"
+        " --model {W2V2[model]} --dataset-name {ABST[dataset_name]}"
 
 
 rule abst_wb_classifier:
@@ -788,15 +796,16 @@ rule abst_wb_classifier:
         script=f"{ABST['dir']}/wb_classifier.py",
         features=w2v2_cache("dev", "abstractography-npz"),
         words=f"{ABST_OUT}/words.csv",
+        dataset=f"{ABST_OUT}/dataset",
     output:
-        f"{ABST_OUT}/wbc_{{metric_type}}_hard/grid_search_per_layer.csv",
+        f"{ABST_OUT}/{ABST_RUN}_{{metric_type}}_hard/grid_search_per_layer.csv",
     log:
         f"{ABST_OUT}/logs/wbc_{{metric_type}}.log",
     params:
-        out_dir=f"{ABST_OUT}/wbc",
+        run=abst_run("wb_classifier.py"),
     shell:
-        "python {input.script} --feature_dir {input.features} --word_csv {input.words} --mode hard"
-        " --metric_type {wildcards.metric_type} --tol {ABST[tol]} --out_dir {params.out_dir} > {log} 2>&1"
+        "{params.run} --feature_dir {input.features} --mode hard --metric_type {wildcards.metric_type}"
+        " --tol {ABST[tol]} --out_dir {ABST_OUT}/{ABST_RUN} > {log} 2>&1"
 
 
 rule abst_rsa:
@@ -804,18 +813,18 @@ rule abst_rsa:
     input:
         script=f"{ABST['dir']}/rsa_wbc.py",
         features=w2v2_cache("dev", "abstractography-npz"),
+        words=f"{ABST_OUT}/words.csv",
         dataset=f"{ABST_OUT}/dataset",
     output:
-        scores=f"{ABST_OUT}/rsa/rsa_wbc_frame_graded_scores.parquet",
-        best=f"{ABST_OUT}/rsa/rsa_wbc_best.json",
+        scores=f"{ABST_OUT}/{ABST_RUN}_rsa_fivefold_frame_threshold/rsa_wbc_frame_graded_scores.parquet",
+        best=f"{ABST_OUT}/{ABST_RUN}_rsa_fivefold_frame_threshold/rsa_wbc_best.json",
     log:
         f"{ABST_OUT}/logs/rsa.log",
     params:
-        out_dir=lambda w, output: os.path.dirname(output.best),
+        run=abst_run("rsa_wbc.py"),
     shell:
-        "python {input.script} --feature_dir {input.features} --timit_path {input.dataset} --out_dir {params.out_dir}"
-        " --tol {ABST[tol]} --collect_token_records --collect_graded_scores --granularity frame"
-        " --frame_extraction threshold > {log} 2>&1"
+        "{params.run} --feature_dir {input.features} --out_dir {ABST_OUT}/{ABST_RUN} --tol {ABST[tol]}"
+        " --collect_token_records --collect_graded_scores --granularity frame --frame_extraction threshold > {log} 2>&1"
 
 
 rule abst_graded_metrics:
@@ -823,19 +832,22 @@ rule abst_graded_metrics:
     input:
         script=f"{ABST['dir']}/graded_metrics.py",
         features=w2v2_cache("dev", "abstractography-npz"),
-        dissim=f"{ABST_OUT}/wbc_dissimilarity_hard/grid_search_per_layer.csv",
-        normtraj=f"{ABST_OUT}/wbc_norm_trajectory_hard/grid_search_per_layer.csv",
-        rsa_best=f"{ABST_OUT}/rsa/rsa_wbc_best.json",
-        rsa_scores=f"{ABST_OUT}/rsa/rsa_wbc_frame_graded_scores.parquet",
+        words=f"{ABST_OUT}/words.csv",
+        dataset=f"{ABST_OUT}/dataset",
+        dissim=f"{ABST_OUT}/{ABST_RUN}_dissimilarity_hard/grid_search_per_layer.csv",
+        normtraj=f"{ABST_OUT}/{ABST_RUN}_norm_trajectory_hard/grid_search_per_layer.csv",
+        rsa_best=f"{ABST_OUT}/{ABST_RUN}_rsa_fivefold_frame_threshold/rsa_wbc_best.json",
+        rsa_scores=f"{ABST_OUT}/{ABST_RUN}_rsa_fivefold_frame_threshold/rsa_wbc_frame_graded_scores.parquet",
     output:
-        f"{ABST_OUT}/graded_metrics/graded_metrics_frame_arrays.npz",
-        f"{ABST_OUT}/graded_metrics/graded_metrics_xcorr_summary.csv",
+        f"{ABST_OUT}/{ABST_RUN}_graded_metrics/graded_metrics_frame_arrays.npz",
+        f"{ABST_OUT}/{ABST_RUN}_graded_metrics/graded_metrics_xcorr_summary.csv",
     log:
         f"{ABST_OUT}/logs/graded_metrics.log",
     threads: 8
     params:
+        run=abst_run("graded_metrics.py"),
         out_dir=lambda w, output: os.path.dirname(output[0]),
     shell:
-        "python {input.script} --feature_dir {input.features} --dissimilarity_grid_search_csv {input.dissim}"
+        "{params.run} --feature_dir {input.features} --dissimilarity_grid_search_csv {input.dissim}"
         " --norm_trajectory_grid_search_csv {input.normtraj} --rsa_best_json {input.rsa_best}"
         " --rsa_frame_graded_scores_parquet {input.rsa_scores} --n_jobs {threads} --out_dir {params.out_dir} > {log} 2>&1"

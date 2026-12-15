@@ -113,5 +113,7 @@ baselines:
 abstractography:
   dir: abstractography
   dataset: data/librispeech-dev-clean
+  # the name abstractography's scripts see (feature config.json, wbc_utils.DATASETS)
+  dataset_name: librispeech-dev
   # boundary match tolerance (s), as in abstractography's TIMIT runs
   tol: 0.050
