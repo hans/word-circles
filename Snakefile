@@ -583,17 +583,16 @@ rule w2v2_extract:
 
 
 rule w2v2_labels:
+    """The train sample's word alignment from the HF dataset, like every other split's annotations here."""
     input:
-        wtt=f"{TP}/wtt",
+        dataset=TD_CFG["datasets"]["train"],
         utts=f"{W2V2_OUT}/utts/train.txt",
         manifest=w2v2_cache("train"),
     output:
         ali=f"{W2V2_OUT}/alignments/train-word.ali",
         stats=f"{W2V2_OUT}/alignments/train-word.clip.json",
-    params:
-        ali=lambda w, input: f"{input.wtt}/{config['alignments']['train']}",
     shell:
-        "python -m word_circles.labels {params.ali} {input.utts} {input.manifest} {output.ali} {output.stats}"
+        "python -m word_circles.labels hf-ali {input.dataset} {input.utts} {input.manifest} {output.ali} {output.stats}"
 
 
 rule w2v2_fit_cpca:
