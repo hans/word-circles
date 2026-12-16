@@ -36,3 +36,12 @@ def test_empty_prediction_scores_as_placeholder_at_one_frame_and_is_counted(ref_
     assert empty.scores == explicit.scores
     assert empty.empty == ["a-1-0001"]
     assert explicit.empty == []
+
+
+def test_whole_tolerance_counts_frames_and_fractional_counts_seconds(ref_dir, evaluator_dir, tmp_path):
+    # Every reference boundary predicted 30 ms late: outside one 20 ms frame, inside 50 ms.
+    late = {stem: [0.23, 0.63, 1.03, 1.2] for stem in ("a-1-0000", "a-1-0001")}
+    frame = score_boundaries(late, ref_dir, evaluator_dir, tmp_path / "w1", tolerance=1)
+    seconds = score_boundaries(late, ref_dir, evaluator_dir, tmp_path / "w2", tolerance=0.05)
+    assert seconds.scores["recall"] == pytest.approx(1.0)
+    assert frame.scores["recall"] < 0.5

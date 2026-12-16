@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+from tqdm import tqdm
 from concept_analysis.annotations import get_word_alignment, load_data
 from concept_analysis.projector import LEACEProjection, PCAProjection
 from concept_analysis.trajectory import detect_boundaries, get_mean_trajectories, group_and_preprocess_feature
@@ -192,7 +193,7 @@ def predict(projected, config):
 def score_configs(projected, configs, ref_dir, evaluator_dir):
     rows = []
     with tempfile.TemporaryDirectory() as work:
-        for config in configs:
+        for config in tqdm(configs, desc="configs", unit="config", mininterval=30):
             result = score_boundaries(predict(projected, config), ref_dir, evaluator_dir, Path(work) / "pred")
             rows.append({**config, **result.scores, "n_empty": len(result.empty)})
     return rows

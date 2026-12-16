@@ -2,7 +2,9 @@
 
 Every boundary score in the pipeline goes through `score_boundaries`, which
 writes one `.list` per utterance and runs `boundary_eval.py` as a subprocess
-with `--alignment_type=words --tolerance 1`.
+with `--alignment_type=words --tolerance 1` (one 20 ms frame) unless another
+tolerance is given: the evaluator reads a whole number as frames and anything
+else as seconds.
 """
 
 import argparse
@@ -59,7 +61,7 @@ def check_stems(predictions, ref_dir):
         raise ValueError(f"prediction stems != reference stems; missing: {missing}; extra: {extra}")
 
 
-def score_boundaries(predictions, ref_dir, evaluator_dir, work_dir):
+def score_boundaries(predictions, ref_dir, evaluator_dir, work_dir, tolerance="1"):
     """Score predicted boundary times (seconds) against the `words` tier in `ref_dir`.
 
     `predictions` maps utterance stem to boundary times. The stems must equal
@@ -83,7 +85,7 @@ def score_boundaries(predictions, ref_dir, evaluator_dir, work_dir):
 
     out = subprocess.run(
         [sys.executable, str(Path(evaluator_dir) / "boundary_eval.py"), str(pred_dir), str(ref_dir),
-         "--alignment_type=words", "--tolerance", "1"],
+         "--alignment_type=words", "--tolerance", str(tolerance)],
         capture_output=True, text=True, check=True,
     ).stdout
     parsed = dict(_NUMBER_RE.findall(out))

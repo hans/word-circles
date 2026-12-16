@@ -108,12 +108,16 @@ baselines:
     eval_stems: outputs/utts/dev.txt
     refs: {dev: outputs/refs/dev, test: outputs/refs/test}
 
-# abstractography's norm-trajectory, dissimilarity and RSA measures on LibriSpeech dev from the causal features:
-# the w2v2 dev sample (the RoSeg W-tuning sample, `dev`) or all of dev-clean (`devfull`). `dir` is a clone of github.com/ruca-boka/abstractography.
+# abstractography's norm-trajectory, dissimilarity and RSA measures, from its functions in a clone of
+# github.com/ruca-boka/abstractography; `tol` is its boundary tolerance (s) for its own tuning, as in its TIMIT runs.
 abstractography:
   dir: abstractography
-  dataset: data/librispeech-dev-clean
-  # the name abstractography's scripts see (feature config.json, wbc_utils.DATASETS)
-  dataset_name: librispeech-dev
-  # boundary match tolerance (s), as in abstractography's TIMIT runs
   tol: 0.050
+
+# Tune on train, score on dev (graded RoSeg and abstractography's measures): the HF datasets give every split's
+# word and phone alignments; dev scores use the pinned evaluator at each tolerance (whole = frames, else seconds).
+train_dev:
+  datasets:
+    train: data/librispeech-train-clean-100
+    devfull: data/librispeech-dev-clean
+  tolerances: [1, 0.05]

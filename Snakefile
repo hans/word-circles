@@ -22,7 +22,8 @@ W2V2_OUT_TAG = f"-{W2V2_MODEL}{W2V2_TAG}"
 W2V2_OUT = f"{OUT}/w2v2{W2V2_OUT_TAG}"
 GRADED_OUT = f"{OUT}/graded{W2V2_OUT_TAG}"
 ABST = config["abstractography"]
-ABST_OUT = f"{W2V2_OUT}/abstractography"
+TD = f"{W2V2_OUT}/train-dev"
+TD_CFG = config["train_dev"]
 W2V2_PEAK = "" if W2V2["peak_normalise"] is None else f"--peak {W2V2['peak_normalise']}"
 
 
@@ -51,7 +52,7 @@ wildcard_constraints:
     corpus="train|dev|devfull|timit",
     bcorpus="timit|librispeech",
     metric_type="dissimilarity|norm_trajectory",
-    sample="dev|devfull",
+    tdsplit="train|devfull",
 
 
 rule all:
@@ -763,103 +764,209 @@ rule w2v2_parity:
         " --layers {params.layers}"
 
 
-# ── abstractography's measures on LibriSpeech dev ────────────────────────────
-# Norm trajectory, dissimilarity and RSA prototype scores with abstractography's own scripts, from the causal
-# features, on a {sample}: `dev`, the w2v2 dev sample RoSeg tunes W on, or `devfull`, all of dev-clean. Each script
-# runs through `word_circles.abstractography run`, which registers the sample in abstractography's DATASETS; outputs
-# follow its `<run>_<method>` layout with the sample as the run name.
+# ── Tune on train, score on dev: graded RoSeg and abstractography's measures ─
+# Every method tunes on the 10 h train sample and is scored on all of dev-clean (`devfull`) with the pinned
+# evaluator against words TextGrids from the HF datasets' alignments. Design:
+# docs/superpowers/plans/2026-12-15-train-tuned-dev-eval.md. Logs (progress bars) are in {TD}/logs/.
 
 
-def abst_run(script):
-    return lambda w: (f"python -m word_circles.abstractography run --dataset-name {ABST['dataset_name']}"
-                      f" --word-csv {ABST_OUT}/{w.sample}_inputs/words.csv --phones {ABST_OUT}/{w.sample}_inputs/dataset"
-                      f" {ABST['dir']}/{script} --")
+def abst(command):
+    return f"python -m word_circles.abstractography {command} --abstractography {ABST['dir']}"
 
 
-rule abst_inputs:
+rule td_inputs:
+    """A split's audio-free HF metadata, word CSV and words TextGrids, in `utts` order."""
     input:
-        dataset=ABST["dataset"],
-        utts=f"{W2V2_OUT}/utts/{{sample}}.txt",
+        dataset=lambda w: TD_CFG["datasets"][w.tdsplit],
+        utts=f"{W2V2_OUT}/utts/{{tdsplit}}.txt",
     output:
-        dataset=directory(f"{ABST_OUT}/{{sample}}_inputs/dataset"),
-        words=f"{ABST_OUT}/{{sample}}_inputs/words.csv",
+        directory(f"{TD}/inputs/{{tdsplit}}"),
     shell:
-        "python -m word_circles.abstractography inputs {input.dataset} {input.utts} {output.dataset} {output.words}"
+        "python -m word_circles.abstractography inputs {input.dataset} {input.utts} {output}"
 
 
-rule abst_features:
+rule td_roseg_tune:
     input:
-        manifest=w2v2_cache("{sample}"),
-        h5=w2v2_cache("{sample}", "features.h5"),
-        dataset=f"{ABST_OUT}/{{sample}}_inputs/dataset",
+        subspace=f"{W2V2_OUT}/roseg/subspaces/{{est}}/{{layer}}",
+        train=w2v2_cache("train"),
+        utts=f"{W2V2_OUT}/utts/train.txt",
+        inputs=f"{TD}/inputs/train",
+        evaluator=f"{TP}/evaluation",
     output:
-        directory(w2v2_cache("{sample}", "abstractography-npz")),
+        grid=f"{TD}/roseg/{{est}}/{{layer}}/grid.csv",
+        window=f"{TD}/roseg/{{est}}/{{layer}}/window.json",
+    log:
+        f"{TD}/logs/roseg_tune_{{est}}_{{layer}}.log",
     params:
-        cache=lambda w, input: os.path.dirname(input.manifest),
-        layers=layers_csv(W2V2["layers"]),
+        cache=lambda w, input: os.path.dirname(input.train),
+        grid=lambda w: "" if W2V2["tune_grid"] is None else "--grid '" + json.dumps(W2V2["tune_grid"]) + "'",
     shell:
-        "python -m word_circles.abstractography features {params.cache} {input.dataset} {output} --layers {params.layers}"
-        " --model {W2V2[model]} --dataset-name {ABST[dataset_name]}"
+        "python -m word_circles.graded tune-window {input.subspace} {params.cache} {input.utts} {input.inputs}/refs"
+        " {input.evaluator} {output.grid} {output.window} {params.grid} 2> {log}"
 
 
-rule abst_wb_classifier:
-    """Per-layer grid search of metric, W and prominence on a 20% dev split (`wb_classifier.py` appends `_<type>_hard`)."""
+rule td_roseg_eval:
+    input:
+        subspaces=expand(f"{W2V2_OUT}/roseg/subspaces/{{{{est}}}}/{{layer}}", layer=W2V2["layers"]),
+        windows=expand(f"{TD}/roseg/{{{{est}}}}/{{layer}}/window.json", layer=W2V2["layers"]),
+        dev=w2v2_cache("devfull"),
+        utts=f"{W2V2_OUT}/utts/devfull.txt",
+        inputs=f"{TD}/inputs/devfull",
+        evaluator=f"{TP}/evaluation",
+    output:
+        f"{TD}/scores/roseg_{{est}}.csv",
+    log:
+        f"{TD}/logs/roseg_eval_{{est}}.log",
+    params:
+        cache=lambda w, input: os.path.dirname(input.dev),
+        tolerances=" ".join(map(str, TD_CFG["tolerances"])),
+    shell:
+        "python -m word_circles.graded evaluate {params.cache} {input.utts} {input.inputs}/refs {input.evaluator}"
+        " {output} --subspaces {input.subspaces} --windows {input.windows} --method roseg_{wildcards.est}"
+        " --tolerances {params.tolerances} > {log} 2>&1"
+
+
+rule td_roseg_graded:
+    """RoSeg curves at the train-tuned W: on devfull, and on TIMIT beside the dev-sample-tuned export."""
+    input:
+        subspaces=expand(f"{W2V2_OUT}/roseg/subspaces/{{{{est}}}}/{{layer}}", layer=W2V2["layers"]),
+        windows=expand(f"{TD}/roseg/{{{{est}}}}/{{layer}}/window.json", layer=W2V2["layers"]),
+        cache=lambda w: w2v2_cache(w.gcorpus),
+        utts=f"{W2V2_OUT}/utts/{{gcorpus}}.txt",
+    output:
+        f"{GRADED_OUT}/train-tuned/{{gcorpus}}/roseg_{{est}}_frame_graded_scores.parquet",
+    wildcard_constraints:
+        gcorpus="devfull|timit",
+    params:
+        cache=lambda w, input: os.path.dirname(input.cache),
+    shell:
+        "python -m word_circles.graded export {params.cache} {input.utts} {output}"
+        " --subspaces {input.subspaces} --windows {input.windows}"
+
+
+rule td_tune_wbc:
+    """abstractography's grid search for one layer on all of train."""
     input:
         script=f"{ABST['dir']}/wb_classifier.py",
-        features=w2v2_cache("{sample}", "abstractography-npz"),
-        words=f"{ABST_OUT}/{{sample}}_inputs/words.csv",
-        dataset=f"{ABST_OUT}/{{sample}}_inputs/dataset",
+        inputs=f"{TD}/inputs/train",
+        train=w2v2_cache("train"),
     output:
-        f"{ABST_OUT}/{{sample}}_{{metric_type}}_hard/grid_search_per_layer.csv",
+        json=f"{TD}/abst/{{metric_type}}/{{layer}}.json",
+        grid=f"{TD}/abst/{{metric_type}}/{{layer}}.csv",
     log:
-        f"{ABST_OUT}/logs/{{sample}}_wbc_{{metric_type}}.log",
+        f"{TD}/logs/tune_{{metric_type}}_{{layer}}.log",
     params:
-        run=abst_run("wb_classifier.py"),
+        cache=lambda w, input: os.path.dirname(input.train),
+        cmd=abst("tune-wbc"),
     shell:
-        "{params.run} --feature_dir {input.features} --mode hard --metric_type {wildcards.metric_type}"
-        " --tol {ABST[tol]} --out_dir {ABST_OUT}/{wildcards.sample} > {log} 2>&1"
+        "{params.cmd} {input.inputs} {params.cache} {output.json} {output.grid} --layer {wildcards.layer}"
+        " --metric-type {wildcards.metric_type} --tol {ABST[tol]} 2> {log}"
 
 
-rule abst_rsa:
-    """Frame-level RSA prototype scores, prototypes from 5-fold CV over the sample."""
+rule td_tune_rsa:
+    """abstractography's 5-fold RSA F1 for one layer on all of train."""
     input:
         script=f"{ABST['dir']}/rsa_wbc.py",
-        features=w2v2_cache("{sample}", "abstractography-npz"),
-        words=f"{ABST_OUT}/{{sample}}_inputs/words.csv",
-        dataset=f"{ABST_OUT}/{{sample}}_inputs/dataset",
+        inputs=f"{TD}/inputs/train",
+        train=w2v2_cache("train"),
     output:
-        scores=f"{ABST_OUT}/{{sample}}_rsa_fivefold_frame_threshold/rsa_wbc_frame_graded_scores.parquet",
-        best=f"{ABST_OUT}/{{sample}}_rsa_fivefold_frame_threshold/rsa_wbc_best.json",
+        f"{TD}/abst/rsa/{{layer}}.json",
     log:
-        f"{ABST_OUT}/logs/{{sample}}_rsa.log",
+        f"{TD}/logs/tune_rsa_{{layer}}.log",
     params:
-        run=abst_run("rsa_wbc.py"),
+        cache=lambda w, input: os.path.dirname(input.train),
+        cmd=abst("tune-rsa"),
     shell:
-        "{params.run} --feature_dir {input.features} --out_dir {ABST_OUT}/{wildcards.sample} --tol {ABST[tol]}"
-        " --collect_token_records --collect_graded_scores --granularity frame --frame_extraction threshold > {log} 2>&1"
+        "{params.cmd} {input.inputs} {params.cache} {output} --layer {wildcards.layer} --tol {ABST[tol]} 2> {log}"
 
 
-rule abst_graded_metrics:
-    """Each measure at its best-F1 config, z-scored over the sample, with their per-sentence lagged cross-correlations."""
+rule td_eval_wbc:
     input:
-        script=f"{ABST['dir']}/graded_metrics.py",
-        features=w2v2_cache("{sample}", "abstractography-npz"),
-        words=f"{ABST_OUT}/{{sample}}_inputs/words.csv",
-        dataset=f"{ABST_OUT}/{{sample}}_inputs/dataset",
-        dissim=f"{ABST_OUT}/{{sample}}_dissimilarity_hard/grid_search_per_layer.csv",
-        normtraj=f"{ABST_OUT}/{{sample}}_norm_trajectory_hard/grid_search_per_layer.csv",
-        rsa_best=f"{ABST_OUT}/{{sample}}_rsa_fivefold_frame_threshold/rsa_wbc_best.json",
-        rsa_scores=f"{ABST_OUT}/{{sample}}_rsa_fivefold_frame_threshold/rsa_wbc_frame_graded_scores.parquet",
+        tune=expand(f"{TD}/abst/{{{{metric_type}}}}/{{layer}}.json", layer=W2V2["layers"]),
+        inputs=f"{TD}/inputs/devfull",
+        dev=w2v2_cache("devfull"),
+        evaluator=f"{TP}/evaluation",
     output:
-        f"{ABST_OUT}/{{sample}}_graded_metrics/graded_metrics_frame_arrays.npz",
-        f"{ABST_OUT}/{{sample}}_graded_metrics/graded_metrics_xcorr_summary.csv",
+        scores=f"{TD}/scores/{{metric_type}}.csv",
+        graded=f"{GRADED_OUT}/train-tuned/devfull/{{metric_type}}_frame_graded_scores.parquet",
+        grid=f"{TD}/abst/{{metric_type}}/grid_search_per_layer.csv",
     log:
-        f"{ABST_OUT}/logs/{{sample}}_graded_metrics.log",
+        f"{TD}/logs/eval_{{metric_type}}.log",
+    params:
+        cache=lambda w, input: os.path.dirname(input.dev),
+        cmd=abst("eval-wbc"),
+        tolerances=" ".join(map(str, TD_CFG["tolerances"])),
+    shell:
+        "{params.cmd} {input.inputs} {params.cache} {input.evaluator} {output.scores} {output.graded} {output.grid}"
+        " --tune {input.tune} --tolerances {params.tolerances} > {log} 2>&1"
+
+
+rule td_eval_rsa:
+    input:
+        tune=expand(f"{TD}/abst/rsa/{{layer}}.json", layer=W2V2["layers"]),
+        train_inputs=f"{TD}/inputs/train",
+        train=w2v2_cache("train"),
+        inputs=f"{TD}/inputs/devfull",
+        dev=w2v2_cache("devfull"),
+        evaluator=f"{TP}/evaluation",
+    output:
+        scores=f"{TD}/scores/rsa.csv",
+        graded=f"{GRADED_OUT}/train-tuned/devfull/rsa_frame_graded_scores.parquet",
+        best=f"{TD}/abst/rsa/rsa_wbc_best.json",
+        layers=f"{TD}/abst/rsa/rsa_wbc_layer_results.csv",
+    log:
+        f"{TD}/logs/eval_rsa.log",
+    params:
+        train=lambda w, input: os.path.dirname(input.train),
+        dev=lambda w, input: os.path.dirname(input.dev),
+        cmd=abst("eval-rsa"),
+        tolerances=" ".join(map(str, TD_CFG["tolerances"])),
+    shell:
+        "{params.cmd} {input.inputs} {params.dev} {input.evaluator} {output.scores} {output.graded} {output.best}"
+        " {output.layers} --train-inputs {input.train_inputs} --train-cache {params.train} --tune {input.tune}"
+        " --tolerances {params.tolerances} > {log} 2>&1"
+
+
+rule td_xcorr:
+    """graded_metrics.py's methods analysis on devfull, each method at its train-best layer."""
+    input:
+        inputs=f"{TD}/inputs/devfull",
+        dev=w2v2_cache("devfull"),
+        dissim=f"{TD}/abst/dissimilarity/grid_search_per_layer.csv",
+        normtraj=f"{TD}/abst/norm_trajectory/grid_search_per_layer.csv",
+        rsa_best=f"{TD}/abst/rsa/rsa_wbc_best.json",
+        rsa_graded=f"{GRADED_OUT}/train-tuned/devfull/rsa_frame_graded_scores.parquet",
+    output:
+        f"{TD}/xcorr/graded_metrics_xcorr_summary.csv",
+        f"{TD}/xcorr/graded_metrics_frame_arrays.npz",
+        f"{TD}/xcorr/graded_metrics_xcorr_null.parquet",
+    log:
+        f"{TD}/logs/xcorr.log",
     threads: 8
     params:
-        run=abst_run("graded_metrics.py"),
+        cache=lambda w, input: os.path.dirname(input.dev),
         out_dir=lambda w, output: os.path.dirname(output[0]),
+        cmd=abst("xcorr"),
     shell:
-        "{params.run} --feature_dir {input.features} --dissimilarity_grid_search_csv {input.dissim}"
-        " --norm_trajectory_grid_search_csv {input.normtraj} --rsa_best_json {input.rsa_best}"
-        " --rsa_frame_graded_scores_parquet {input.rsa_scores} --n_jobs {threads} --out_dir {params.out_dir} > {log} 2>&1"
+        "{params.cmd} {input.inputs} {params.cache} {input.dissim} {input.normtraj} {input.rsa_best}"
+        " {input.rsa_graded} {params.out_dir} --n-jobs {threads} > {log} 2>&1"
+
+
+rule td_scores:
+    """Every method's dev scores in one table."""
+    input:
+        expand(f"{TD}/scores/{{method}}.csv",
+               method=["roseg_cpca", "roseg_leace", "dissimilarity", "norm_trajectory", "rsa"]),
+    output:
+        f"{TD}/dev_scores.csv",
+    run:
+        import pandas as pd
+        pd.concat([pd.read_csv(p) for p in input], ignore_index=True).to_csv(output[0], index=False)
+
+
+rule train_dev:
+    input:
+        f"{TD}/dev_scores.csv",
+        f"{TD}/xcorr/graded_metrics_xcorr_summary.csv",
+        expand(f"{GRADED_OUT}/train-tuned/{{gcorpus}}/roseg_{{est}}_frame_graded_scores.parquet",
+               gcorpus=["devfull", "timit"], est=["cpca", "leace"]),
