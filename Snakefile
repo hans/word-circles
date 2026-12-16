@@ -614,23 +614,31 @@ rule w2v2_fit_leace:
         " --low-freq-threshold {params.cfg[low_freq_threshold]}"
 
 
+def baseline_cfg(corpus):
+    """TIMIT's baseline config; LibriSpeech's are the train-dev splits: train on the train sample, score devfull."""
+    if corpus == "librispeech":
+        return {"dataset": TD_CFG["datasets"]["train"], "train_stems": f"{W2V2_OUT}/utts/train.txt",
+                "eval_dataset": TD_CFG["datasets"]["devfull"], "eval_stems": f"{W2V2_OUT}/utts/devfull.txt"}
+    return config["baselines"][corpus]
+
+
 def baseline_dataset(corpus):
-    return config["baselines"][corpus]["dataset"]
+    return baseline_cfg(corpus)["dataset"]
 
 
 def baseline_eval_dataset(corpus):
-    """The dataset to score: the config's `eval_dataset`, else the training `dataset` itself (TIMIT holds out stems)."""
-    return config["baselines"][corpus].get("eval_dataset", baseline_dataset(corpus))
+    """The dataset to score: `eval_dataset`, else the training `dataset` itself (TIMIT holds out stems)."""
+    return baseline_cfg(corpus).get("eval_dataset", baseline_dataset(corpus))
 
 
 def baseline_train_stems(corpus):
-    """Stems the LM trains on: the config's `train_stems`, else [] (every utterance of the dataset)."""
-    stems = config["baselines"][corpus].get("train_stems")
+    """Stems the LM trains on: `train_stems`, else [] (every utterance of the dataset)."""
+    stems = baseline_cfg(corpus).get("train_stems")
     return [stems] if stems else []
 
 
 def baseline_stems(corpus):
-    return config["baselines"][corpus]["eval_stems"]
+    return baseline_cfg(corpus)["eval_stems"]
 
 
 rule baselines_b3_tune:
@@ -669,11 +677,6 @@ rule baselines_graded:
         " {params.out_dir}"
 
 
-def baseline_refs(corpus, split):
-    """Reference TextGrids for a baseline corpus: the config's `refs`, else the ones generated from the dataset."""
-    return config["baselines"][corpus].get("refs", {}).get(split, f"{OUT}/graded-baselines-{corpus}/refs/{split}")
-
-
 rule baselines_timit_refs:
     """`words` TextGrids from TIMIT's word times, the eval stems alternating between dev (tuning) and test."""
     input:
@@ -689,14 +692,15 @@ rule baselines_timit_refs:
 
 
 rule baselines_boundary_scores:
-    """Boundary P/R/F1, OS, R-value and token F1 of B3/B4 (prior, posterior, gap) tuned on dev, scored on dev and test."""
+    """TIMIT boundary P/R/F1, OS, R-value and token F1 of B3/B4 (prior, posterior, gap) tuned on dev, scored on dev
+    and test. LibriSpeech's are in `td_baselines`."""
     input:
-        phones=expand(f"{OUT}/graded-baselines-{{{{bcorpus}}}}/{{model}}_phones.parquet", model=["b3", "b4"]),
-        dev_refs=lambda w: baseline_refs(w.bcorpus, "dev"),
-        test_refs=lambda w: baseline_refs(w.bcorpus, "test"),
+        phones=expand(f"{OUT}/graded-baselines-timit/{{model}}_phones.parquet", model=["b3", "b4"]),
+        dev_refs=f"{OUT}/graded-baselines-timit/refs/dev",
+        test_refs=f"{OUT}/graded-baselines-timit/refs/test",
         evaluator=f"{TP}/evaluation",
     output:
-        f"{OUT}/graded-baselines-{{bcorpus}}/boundary_scores.csv",
+        f"{OUT}/graded-baselines-timit/boundary_scores.csv",
     params:
         out_dir=lambda w, output: os.path.dirname(output[0]),
     shell:
@@ -906,9 +910,54 @@ rule td_xcorr:
         " {input.rsa_graded} {params.out_dir} --n-jobs {threads} > {log} 2>&1"
 
 
-rule td_scores:
-    """Every method's dev scores in one table, with each layer's train score and the layer train selects."""
+rule baselines_heldout:
+    """LibriSpeech B3/B4 fit on the train utterances `baselines_b3_tune` fits on, scoring the 10% it holds out."""
     input:
+        train=baseline_dataset("librispeech"),
+        train_stems=baseline_train_stems("librispeech"),
+        stems=baseline_stems("librispeech"),
+        tune=f"{OUT}/graded-baselines-librispeech/b3_tune.json",
+    output:
+        phones=expand(f"{OUT}/graded-baselines-librispeech/{{model}}_heldout_phones.parquet", model=["b3", "b4"]),
+        stems=f"{OUT}/graded-baselines-librispeech/heldout_stems.txt",
+    params:
+        out_dir=lambda w, output: os.path.dirname(output.stems),
+    shell:
+        "python -m word_circles.baselines held-out --corpus librispeech --train {input.train}"
+        " --train-stems {input.train_stems} --eval-stems {input.stems} --tune {input.tune} {params.out_dir}"
+
+
+rule td_baselines:
+    """B3/B4 boundary picking tuned on held-out train (R at 20 ms), scored on devfull at every tolerance."""
+    input:
+        heldout=rules.baselines_heldout.output.phones,
+        heldout_stems=rules.baselines_heldout.output.stems,
+        dev=expand(f"{OUT}/graded-baselines-librispeech/{{model}}_phones.parquet", model=["b3", "b4"]),
+        dev_stems=baseline_stems("librispeech"),
+        train_inputs=f"{TD}/inputs/train",
+        dev_inputs=f"{TD}/inputs/devfull",
+        evaluator=f"{TP}/evaluation",
+    output:
+        scores=f"{TD}/scores/baselines.csv",
+        refs=directory(f"{TD}/baselines/heldout_refs"),
+        grids=directory(f"{TD}/baselines/boundary_eval"),
+    log:
+        f"{TD}/logs/baselines.log",
+    params:
+        tolerances=" ".join(map(str, TD_CFG["tolerances"])),
+    shell:
+        "python -m word_circles.baseline_eval train-dev --heldout-phones {input.heldout}"
+        " --heldout-stems {input.heldout_stems} --train-refs {input.train_inputs}/refs --dev-phones {input.dev}"
+        " --dev-refs {input.dev_inputs}/refs --dev-stems {input.dev_stems} --evaluator {input.evaluator}"
+        " --tolerances {params.tolerances} --heldout-refs-out {output.refs} --grid-dir {output.grids} {output.scores}"
+        " > {log} 2>&1"
+
+
+rule td_scores:
+    """Every method's dev scores in one table, with each layer's train score and the layer train selects (the
+    baselines have no layer and carry their own held-out train score)."""
+    input:
+        baselines=rules.td_baselines.output.scores,
         scores=expand(f"{TD}/scores/{{method}}.csv",
                       method=["roseg_cpca", "roseg_leace", "dissimilarity", "norm_trajectory", "rsa"]),
         roseg=expand(f"{TD}/roseg/{{est}}/{{layer}}/window.json", est=["cpca", "leace"], layer=W2V2["layers"]),
@@ -932,9 +981,12 @@ rule td_scores:
         train = pd.DataFrame(train)
         train["train_selected"] = train["train_score"] == train.groupby("method")["train_score"].transform("max")
         dev = pd.concat([pd.read_csv(p) for p in input.scores], ignore_index=True)
+        dev = pd.concat([dev.merge(train, on=["method", "layer"], how="left"), pd.read_csv(input.baselines)],
+                        ignore_index=True)
+        dev["layer"] = dev["layer"].astype("Int64")
         dev.insert(dev.columns.get_loc("tolerance") + 1, "tolerance_ms",
                    [t * 20 if float(t).is_integer() else t * 1000 for t in dev["tolerance"]])
-        dev.merge(train, on=["method", "layer"], how="left").to_csv(output[0], index=False)
+        dev.to_csv(output[0], index=False)
 
 
 rule train_dev:

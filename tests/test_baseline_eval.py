@@ -4,8 +4,9 @@ import pytest
 import textgrids
 
 from conftest import write_words_textgrid
-from word_circles.baseline_eval import (SAMPLE_RATE, evaluate, pick_boundaries, select, split_stems, textgrid_text,
-                                        threshold_grid, words_tier)
+from word_circles.baseline_eval import (SAMPLE_RATE, TRAIN_DEV_COLUMNS, evaluate, pick_boundaries, ref_stems, select,
+                                        split_stems, subset_refs, textgrid_text, threshold_grid, train_dev_rows,
+                                        words_tier)
 
 
 def phones(stem, scores):
@@ -66,3 +67,56 @@ def test_an_utterance_without_a_scored_phone_is_scored_with_no_boundaries_and_is
     result = evaluate(table, "posterior", 0.5, False, tmp_path, evaluator_dir)
     assert result["n_empty"] == 0
     assert 0 < result["R"] < 1
+
+
+def write_refs(ref_dir, stems):
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    words = [(0.0, 0.5, ""), (0.5, 1.5, "hello"), (1.5, 2.5, "world"), (2.5, 3.5, "")]
+    for stem in stems:
+        write_words_textgrid(ref_dir / f"{stem}.TextGrid", {"words": words})
+
+
+def test_evaluate_passes_the_tolerance_to_the_evaluator(tmp_path, evaluator_dir):
+    write_refs(tmp_path, ["a-1-0000"])
+    table = pd.DataFrame({"stem": "a-1-0000", "phone_idx": [1, 2], "start": [0.53 * SAMPLE_RATE, 1.53 * SAMPLE_RATE],
+                          "posterior": [0.9, 0.9]})
+    at_20ms = evaluate(table, "posterior", 0.5, False, tmp_path, evaluator_dir)  # 30 ms off: misses
+    at_50ms = evaluate(table, "posterior", 0.5, False, tmp_path, evaluator_dir, tolerance="0.05")
+    assert at_20ms["recall"] < at_50ms["recall"]
+
+
+def test_subset_refs_copies_the_stems_and_fails_on_a_missing_one(tmp_path):
+    write_refs(tmp_path / "all", ["a", "b", "c"])
+    subset_refs(tmp_path / "all", ["a", "c"], tmp_path / "sub")
+    assert ref_stems(tmp_path / "sub") == {"a", "c"}
+    with pytest.raises(ValueError, match="1 of 2"):
+        subset_refs(tmp_path / "all", ["a", "z"], tmp_path / "sub2")
+
+
+def test_train_dev_rows_tune_on_held_out_and_score_dev_at_each_tolerance(tmp_path, evaluator_dir):
+    write_refs(tmp_path / "held", ["h-1-0000"])
+    write_refs(tmp_path / "dev", ["d-1-0000", "d-1-0001"])
+    held = pd.DataFrame({"stem": "h-1-0000", "phone_idx": [1, 2, 3], "start": [s * SAMPLE_RATE for s in (0.5, 1.0, 1.5)],
+                         "prior": [0.9, 0.1, 0.8], "posterior": [0.9, 0.1, 0.8], "gap": [np.nan] * 3})
+    dev = pd.DataFrame({"stem": ["d-1-0000"] * 2 + ["d-1-0001"] * 2, "phone_idx": [1, 2, 1, 2],
+                        "start": [s * SAMPLE_RATE for s in (0.5, 1.5, 0.5, 1.5)],
+                        "prior": [0.9, 0.9, 0.9, 0.9], "posterior": [0.9, 0.9, 0.9, 0.9], "gap": [np.nan] * 4})
+    rows = train_dev_rows({"b3": held}, {"b3": dev}, tmp_path / "held", tmp_path / "dev", ["d-1-0000", "d-1-0001"],
+                          evaluator_dir, ["1", "0.05"], tmp_path / "grids")
+    table = pd.DataFrame(rows)
+    assert list(table.columns) == TRAIN_DEV_COLUMNS
+    prior = table[table["method"] == "b3_prior"]
+    assert prior["tolerance"].tolist() == ["1", "0.05"]
+    assert prior["train_selected"].all() and (prior["train_objective"] == "R@20ms (held-out train)").all()
+    assert prior["layer"].isna().all() and prior["recall"].notna().all()
+    gap = table[table["method"] == "b3_gap"]  # no finite score: no eligible config, still one row per tolerance
+    assert len(gap) == 2 and not gap["train_selected"].any() and gap["R"].isna().all()
+    assert gap["config"].eq("no eligible config on held-out train").all()
+    assert (tmp_path / "grids" / "b3_prior_heldout_grid.csv").exists()
+
+
+def test_train_dev_rows_fail_when_dev_refs_are_not_the_scored_stems(tmp_path, evaluator_dir):
+    write_refs(tmp_path / "dev", ["d-1-0000"])
+    with pytest.raises(ValueError, match="dev references"):
+        train_dev_rows({}, {}, tmp_path / "dev", tmp_path / "dev", ["d-1-0000", "d-1-0001"], evaluator_dir, ["1"],
+                       tmp_path / "grids")

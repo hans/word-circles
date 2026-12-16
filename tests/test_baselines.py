@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 
 from word_circles.baselines import (BOUNDARY, HOP, START, Cohort, KneserNey, auroc, average_precision, cohort_scores,
-                                    frame_span, graded_frames, phone_scores, split_held_out, training_stream,
-                                    tune_discount, utterance_words, vocabulary)
+                                    frame_span, graded_frames, held_out_tables, phone_scores, split_held_out,
+                                    training_stream, tune_discount, utterance_words, vocabulary)
 
 
 def word(*phones):
@@ -133,3 +133,19 @@ def test_cohort_falls_back_to_b3_on_oov_prefix_and_empty_extension():
     assert got == [{"prior": 0.1, "posterior": 0.2, "fallback": True}, {"prior": 0.3, "posterior": 0.4, "fallback": True}]
     # known prefix (A,), but no word continues it with C and (A,) is not a word: a + b = 0
     assert cohort_scores(cohort, [word("A", "C")], b3[:1])[0]["fallback"]
+
+
+def test_held_out_tables_score_tune_discounts_held_out_utterances_with_models_fit_on_the_rest():
+    # "D" occurs only in the first (held-out) utterance: the closed vocabulary still covers it
+    train = [(f"u{i:02d}", words, None) for i, words in enumerate([[word("D", "A")]] + CORPUS * 4)]
+    held = split_held_out(train)[1]
+    tables, stems = held_out_tables(train, discount=0.75)
+    assert stems == [stem for stem, _, _ in held] == ["u00", "u10"]
+    for name in ("b3", "b4"):
+        assert set(tables[name]["stem"]) == set(stems)
+        assert {"phone_idx", "start", "label", "prior", "posterior", "gap"} <= set(tables[name].columns)
+    fit_streams = [training_stream(words) for _, words, _ in split_held_out(train)[0]]
+    model = KneserNey(fit_streams, vocabulary([training_stream(w) for _, w, _ in train]), discount=0.75)
+    expected = phone_scores(model, held[1][1])
+    got = tables["b3"][tables["b3"]["stem"] == "u10"]
+    assert got["posterior"].tolist() == pytest.approx([r["posterior"] for r in expected])

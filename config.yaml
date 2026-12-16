@@ -94,18 +94,13 @@ w2v2:
     thetas_over_pi: [0.0625, 0.125, 0.1875, 0.25, 0.333, 0.5, 0.667, 1.0]
     windows: [1, 2, 3, 4, 5, 6, 8, 10]
 
-# phonotactic (B3) baseline, one entry per corpus: the LM trains on `dataset` minus the eval stems and scores the
-# eval stems of `eval_dataset` (default `dataset`), restricted to `train_stems` if given; the dataset needs word_phonemic_detail and input_values like timit-no_repeats
+# phonotactic (B3) baseline on TIMIT: the LM trains on `dataset` minus the eval stems and scores the eval stems;
+# the dataset needs word_phonemic_detail and input_values like timit-no_repeats. LibriSpeech's baselines use the
+# train_dev datasets (Snakefile `baseline_cfg`).
 baselines:
   timit:
     dataset: data/timit-no_repeats
     eval_stems: resources/timit_stems.txt
-  librispeech:
-    dataset: data/librispeech-train-clean-100
-    train_stems: outputs/utts/train.txt
-    eval_dataset: data/librispeech-dev-clean
-    eval_stems: outputs/utts/dev.txt
-    refs: {dev: outputs/refs/dev, test: outputs/refs/test}
 
 # abstractography's norm-trajectory, dissimilarity and RSA measures, from its functions in a clone of
 # github.com/ruca-boka/abstractography; `tol` is its boundary tolerance (s) for its own tuning, as in its TIMIT runs.

@@ -3,7 +3,8 @@
 Utterances are phone streams with `#` after every word. For each phone x_t with oracle history h
 (the true earlier boundaries), the prior is the expectation that a word ends before x_t and the posterior is
 P(# before x_t | h, x_t). B3 reads them off a phone 4-gram; B4 off the training words that share the current
-word's prefix. Scores go out in the graded-score parquet layout of `word_circles.graded`.
+word's prefix. Scores go out in the graded-score parquet layout of `word_circles.graded`. `held-out` scores the
+train utterances `tune` held out, with models fit on the rest, for tuning boundary picking on train.
 """
 
 import argparse
@@ -217,6 +218,52 @@ def tune(train_dir, out, corpus, eval_stems=None, train_stems=None):
                                      "held_out_log_loss": {str(d): v for d, v in losses.items()}}, indent=1) + "\n")
 
 
+def fit_models(train, discount, vocab=None):
+    """B3 (Kneser-Ney at `discount`, over `vocab` or the training symbols) and B4 (cohort) fit on `train` utterances."""
+    streams = [training_stream(words) for _, words, _ in train]
+    model = KneserNey(streams, vocab or vocabulary(streams), ORDER, discount)
+    cohort = Cohort([tuple(phone for phone, _, _ in word) for _, words, _ in train for word in words])
+    return model, cohort
+
+
+def score_phones(model, cohort, words):
+    """(b3, b4) per-phone rows for one utterance; B4 falls back to B3 where its cohort has no evidence."""
+    b3 = phone_scores(model, words)
+    return b3, [{**r, **c} for r, c in zip(b3, cohort_scores(cohort, words, b3))]
+
+
+def phone_table(rows):
+    """Per-phone rows as a table, with the gap log posterior - log prior (NaN where either is zero)."""
+    table = pd.DataFrame(rows)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        gap = np.log(table["posterior"]) - np.log(table["prior"])
+    table["gap"] = gap.where(np.isfinite(gap))
+    return table
+
+
+def held_out_tables(train, discount):
+    """({"b3", "b4"}: phone table, held-out stems): `tune_discount`'s held-out utterances scored by models fit on the
+    rest, over the vocabulary of all of `train` as in `tune_discount`."""
+    fit, held = split_held_out(train)
+    model, cohort = fit_models(fit, discount, vocabulary([training_stream(words) for _, words, _ in train]))
+    phones = {"b3": [], "b4": []}
+    for stem, words, _ in held:
+        for name, rows in zip(phones, score_phones(model, cohort, words)):
+            phones[name].extend({"stem": stem, **r} for r in rows)
+    return {name: phone_table(rows) for name, rows in phones.items()}, [stem for stem, _, _ in held]
+
+
+def held_out(train_dir, tune_json, out_dir, corpus, eval_stems=None, train_stems=None):
+    """Write {b3,b4}_heldout_phones.parquet and heldout_stems.txt for the utterances `tune` held out."""
+    train = load_utterances(train_dir, STEM_FUNCTIONS[corpus], keep=read_stems(train_stems), exclude=read_stems(eval_stems))
+    tables, stems = held_out_tables(train, json.loads(Path(tune_json).read_text())["discount"])
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name, table in tables.items():
+        table.to_parquet(out_dir / f"{name}_heldout_phones.parquet", index=False)
+    (out_dir / "heldout_stems.txt").write_text("".join(f"{stem}\n" for stem in stems))
+
+
 def frame_span(start, stop, n_frames):
     f0 = start // HOP
     return f0, min(max(f0 + 1, stop // HOP), n_frames)
@@ -250,16 +297,13 @@ def export(train_dir, eval_dir, tune_json, out_dir, corpus, layers, eval_stems=N
     eval_keep = read_stems(eval_stems)
     train = load_utterances(train_dir, stem_for, keep=read_stems(train_stems), exclude=eval_keep)
     evals = load_utterances(eval_dir, stem_for, keep=eval_keep, audio=True)
-    streams = [training_stream(words) for _, words, _ in train]
     discount = json.loads(Path(tune_json).read_text())["discount"]
-    model = KneserNey(streams, vocabulary(streams), ORDER, discount)
-    cohort = Cohort([tuple(phone for phone, _, _ in word) for _, words, _ in train for word in words])
+    model, cohort = fit_models(train, discount)
 
     phones = {"b3": [], "b4": []}
     frames = {(m, kind): [] for m in phones for kind in ("prior", "posterior")}
     for stem, words, n_samples in evals:
-        b3 = phone_scores(model, words)
-        b4 = [{**r, **c} for r, c in zip(b3, cohort_scores(cohort, words, b3))]
+        b3, b4 = score_phones(model, cohort, words)
         n_frames = n_samples // HOP
         spans = [frame_span(r["start"], r["stop"], n_frames) for r in b3]
         for name, rows in (("b3", b3), ("b4", b4)):
@@ -270,10 +314,7 @@ def export(train_dir, eval_dir, tune_json, out_dir, corpus, layers, eval_stems=N
     out_dir.mkdir(parents=True, exist_ok=True)
     summary = {"n_train_utterances": len(train), "n_eval_utterances": len(evals), "discount": discount}
     for name, rows in phones.items():
-        table = pd.DataFrame(rows)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            gap = np.log(table["posterior"]) - np.log(table["prior"])
-        table["gap"] = gap.where(np.isfinite(gap))  # a zero prior or posterior has no finite log ratio
+        table = phone_table(rows)
         table.to_parquet(out_dir / f"{name}_phones.parquet", index=False)
         labels = table["label"].to_numpy()
         summary.update({"n_eval_phones": len(table), "n_eval_boundaries": int(labels.sum())})
@@ -293,7 +334,7 @@ def export(train_dir, eval_dir, tune_json, out_dir, corpus, layers, eval_stems=N
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("tune", "export"):
+    for name in ("tune", "export", "held-out"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--corpus", choices=sorted(STEM_FUNCTIONS), required=True)
         cmd.add_argument("--train", type=Path, required=True, help="HF dataset dir the LM is estimated on")
@@ -302,13 +343,17 @@ def main():
                          help="stems to score; train utterances with these stems are excluded")
     sub.choices["tune"].add_argument("out", type=Path, help="tune.json")
     sub.choices["export"].add_argument("--eval", type=Path, required=True, help="HF dataset dir to score")
-    sub.choices["export"].add_argument("--tune", type=Path, required=True, help="tune.json from `tune`")
+    for name in ("export", "held-out"):
+        sub.choices[name].add_argument("--tune", type=Path, required=True, help="tune.json from `tune`")
+    sub.choices["held-out"].add_argument("out_dir", type=Path)
     sub.choices["export"].add_argument("--layers", type=lambda v: [int(x) for x in v.split(",")], required=True,
                                         help="comma-separated layers; the score is written once per layer")
     sub.choices["export"].add_argument("out_dir", type=Path)
     args = parser.parse_args()
     if args.command == "tune":
         tune(args.train, args.out, args.corpus, args.eval_stems, args.train_stems)
+    elif args.command == "held-out":
+        held_out(args.train, args.tune, args.out_dir, args.corpus, args.eval_stems, args.train_stems)
     else:
         export(args.train, args.eval, args.tune, args.out_dir, args.corpus, args.layers, args.eval_stems, args.train_stems)
 

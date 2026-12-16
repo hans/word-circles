@@ -2,12 +2,15 @@
 
 A baseline score is one number per phone. Peak picking turns it into boundaries: a phone starts a word where its
 score reaches a threshold and, with `peak` on, is a local maximum among its neighbouring phones. The threshold and
-`peak` are tuned on dev R-value (no utterance left without boundaries, ties to grid order), as for RoSeg, then
-scored on test through the same pinned evaluator.
+`peak` are tuned on R-value (no utterance left without boundaries, ties to grid order), as for RoSeg, and scored
+through the same pinned evaluator: TIMIT tunes on dev and scores test (`report`); LibriSpeech tunes on the train
+utterances held out from the models and scores all of dev-clean at each tolerance (`train-dev`).
 """
 
 import argparse
 import csv
+import json
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -19,6 +22,11 @@ from word_circles.evaluation import score_boundaries
 SAMPLE_RATE = 16_000
 THRESHOLD_QUANTILES = np.linspace(0.5, 0.99, 50)
 SCORES = ("prior", "posterior", "gap")
+METRICS = ("precision", "recall", "F1", "OS", "R", "token_precision", "token_recall", "token_F1")
+HELD_OUT_OBJECTIVE = "R@20ms (held-out train)"
+NO_ELIGIBLE = "no eligible config on held-out train"
+TRAIN_DEV_COLUMNS = ["method", "layer", "tolerance", *METRICS, "n_empty", "config", "train_objective", "train_score",
+                     "train_selected"]
 
 
 def split_stems(stems):
@@ -75,8 +83,10 @@ def timit_refs(dataset_dir, stems_path, out_dir):
 
 
 def threshold_grid(scores):
-    """Thresholds at the quantiles of the dev scores, each once; non-finite scores are ignored."""
+    """Thresholds at the quantiles of the tuning scores, each once; non-finite scores are ignored."""
     finite = scores[np.isfinite(scores)]
+    if not len(finite):
+        return []
     return sorted(set(np.quantile(finite, THRESHOLD_QUANTILES).tolist()))
 
 
@@ -104,14 +114,24 @@ def restrict(table, ref_dir):
     return table[table["stem"].isin(ref_stems(ref_dir))]
 
 
-def evaluate(table, score, threshold, peak, ref_dir, evaluator_dir):
+def subset_refs(ref_dir, stems, out_dir):
+    """Copy the TextGrids of `stems` from `ref_dir` into `out_dir`."""
+    missing = [stem for stem in stems if not (Path(ref_dir) / f"{stem}.TextGrid").exists()]
+    if missing:
+        raise ValueError(f"{len(missing)} of {len(stems)} stems have no TextGrid in {ref_dir}: {missing[:5]!r}")
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    for stem in stems:
+        shutil.copy(Path(ref_dir) / f"{stem}.TextGrid", Path(out_dir) / f"{stem}.TextGrid")
+
+
+def evaluate(table, score, threshold, peak, ref_dir, evaluator_dir, tolerance="1"):
     table = restrict(table, ref_dir)
     # A one-phone utterance has no scored phone (the first is skipped), so it has no row and nothing to predict:
     # it is scored with no boundaries, and never counts as empty.
     unscorable = ref_stems(ref_dir) - set(table["stem"])
     predictions = {**pick_boundaries(table, score, threshold, peak), **{stem: [] for stem in unscorable}}
     with tempfile.TemporaryDirectory() as work:
-        result = score_boundaries(predictions, ref_dir, evaluator_dir, Path(work) / "pred")
+        result = score_boundaries(predictions, ref_dir, evaluator_dir, Path(work) / "pred", tolerance)
     return {**result.scores, "n_empty": len(set(result.empty) - unscorable)}
 
 
@@ -124,7 +144,7 @@ def select(rows):
 
 
 def tune(table, score, dev_ref_dir, evaluator_dir):
-    """Dev rows for every (threshold, peak) config, in grid order."""
+    """Tuning rows for every (threshold, peak) config, in grid order, at one 20 ms frame of tolerance."""
     dev = restrict(table, dev_ref_dir)
     rows = []
     for peak in (False, True):
@@ -134,10 +154,10 @@ def tune(table, score, dev_ref_dir, evaluator_dir):
     return rows
 
 
-def write_rows(rows, path):
+def write_rows(rows, path, fieldnames=None):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(f, fieldnames=fieldnames or list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
 
@@ -166,6 +186,39 @@ def report(phones, dev_ref_dir, test_ref_dir, evaluator_dir, out_dir):
     write_rows(summary, out_dir / "boundary_scores.csv")
 
 
+def train_dev_rows(heldout, dev, heldout_ref_dir, dev_ref_dir, dev_stems, evaluator_dir, tolerances, grid_dir):
+    """Each model's scores tuned on held-out train and scored on dev at every tolerance, as `td_scores` rows.
+
+    `heldout` and `dev` map a model name to its phone tables. A score with no eligible config on held-out train
+    still gets a row per tolerance, with no metrics.
+    """
+    if ref_stems(dev_ref_dir) != set(dev_stems):
+        raise ValueError(f"dev references in {dev_ref_dir} are not the {len(set(dev_stems))} stems the models scored")
+    rows = []
+    for model, table in heldout.items():
+        for score in SCORES:
+            grid = tune(table, score, heldout_ref_dir, evaluator_dir)
+            write_rows(grid, Path(grid_dir) / f"{model}_{score}_heldout_grid.csv",
+                       None if grid else ["param_id", "threshold", "peak"])
+            fields = {"method": f"{model}_{score}", "layer": None, "train_objective": HELD_OUT_OBJECTIVE}
+            try:
+                best = select(grid)
+            except ValueError:
+                print(f"{model} {score}: {NO_ELIGIBLE}", flush=True)
+                rows += [{**fields, "tolerance": tolerance, "config": NO_ELIGIBLE, "train_score": None,
+                          "train_selected": False} for tolerance in tolerances]
+                continue
+            config = json.dumps({"threshold": best["threshold"], "peak": best["peak"]})
+            for tolerance in tolerances:
+                result = evaluate(dev[model], score, best["threshold"], best["peak"], dev_ref_dir, evaluator_dir,
+                                  tolerance)
+                rows.append({**fields, "tolerance": tolerance, **{k: result[k] for k in METRICS},
+                             "n_empty": result["n_empty"], "config": config, "train_score": best["R"],
+                             "train_selected": True})
+            print(f"{model} {score} scored", flush=True)
+    return [{column: row.get(column) for column in TRAIN_DEV_COLUMNS} for row in rows]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -179,9 +232,28 @@ def main():
     rep.add_argument("--test-refs", type=Path, required=True)
     rep.add_argument("--evaluator", type=Path, required=True)
     rep.add_argument("out_dir", type=Path)
+    td = sub.add_parser("train-dev", help="tune on held-out train, score dev at each tolerance")
+    td.add_argument("--heldout-phones", type=Path, nargs="+", required=True, help="{model}_heldout_phones.parquet")
+    td.add_argument("--heldout-stems", type=Path, required=True)
+    td.add_argument("--train-refs", type=Path, required=True, help="train TextGrids, a superset of the held-out stems")
+    td.add_argument("--dev-phones", type=Path, nargs="+", required=True, help="{model}_phones.parquet")
+    td.add_argument("--dev-refs", type=Path, required=True)
+    td.add_argument("--dev-stems", type=Path, required=True, help="the stems the dev phone tables were scored on")
+    td.add_argument("--evaluator", type=Path, required=True)
+    td.add_argument("--tolerances", nargs="+", required=True, help="evaluator tolerances: whole = frames, else s")
+    td.add_argument("--heldout-refs-out", type=Path, required=True, help="where the held-out TextGrids are copied")
+    td.add_argument("--grid-dir", type=Path, required=True)
+    td.add_argument("out_csv", type=Path)
     args = parser.parse_args()
     if args.command == "timit-refs":
         timit_refs(args.dataset, args.stems, args.out_dir)
+    elif args.command == "train-dev":
+        subset_refs(args.train_refs, args.heldout_stems.read_text().split(), args.heldout_refs_out)
+        heldout = {p.name.removesuffix("_heldout_phones.parquet"): pd.read_parquet(p) for p in args.heldout_phones}
+        dev = {p.name.removesuffix("_phones.parquet"): pd.read_parquet(p) for p in args.dev_phones}
+        rows = train_dev_rows(heldout, dev, args.heldout_refs_out, args.dev_refs, args.dev_stems.read_text().split(),
+                              args.evaluator, args.tolerances, args.grid_dir)
+        write_rows(rows, args.out_csv, TRAIN_DEV_COLUMNS)
     else:
         phones = {p.name.removesuffix("_phones.parquet"): p for p in args.phones}
         report(phones, args.dev_refs, args.test_refs, args.evaluator, args.out_dir)
