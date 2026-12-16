@@ -953,15 +953,34 @@ rule td_xcorr:
 
 
 rule td_scores:
-    """Every method's dev scores in one table."""
+    """Every method's dev scores in one table, with each layer's train score and the layer train selects."""
     input:
-        expand(f"{TD}/scores/{{method}}.csv",
-               method=["roseg_cpca", "roseg_leace", "dissimilarity", "norm_trajectory", "rsa"]),
+        scores=expand(f"{TD}/scores/{{method}}.csv",
+                      method=["roseg_cpca", "roseg_leace", "dissimilarity", "norm_trajectory", "rsa"]),
+        roseg=expand(f"{TD}/roseg/{{est}}/{{layer}}/window.json", est=["cpca", "leace"], layer=W2V2["layers"]),
+        abst=expand(f"{TD}/abst/{{method}}/{{layer}}.json", method=["dissimilarity", "norm_trajectory", "rsa"],
+                    layer=W2V2["layers"]),
     output:
         f"{TD}/dev_scores.csv",
     run:
         import pandas as pd
-        pd.concat([pd.read_csv(p) for p in input], ignore_index=True).to_csv(output[0], index=False)
+
+        train = []
+        for path in input.roseg:
+            window = json.loads(open(path).read())
+            est = os.path.basename(os.path.dirname(os.path.dirname(path)))
+            train.append({"method": f"roseg_{est}", "layer": window["layer"], "train_objective": "R@20ms",
+                          "train_score": window["selected"]["R"]})
+        for path in input.abst:
+            tuned = json.loads(open(path).read())
+            train.append({"method": os.path.basename(os.path.dirname(path)), "layer": tuned["layer"],
+                          "train_objective": f"F1@{tuned['tolerance'] * 1000:g}ms", "train_score": tuned["f1"]})
+        train = pd.DataFrame(train)
+        train["train_selected"] = train["train_score"] == train.groupby("method")["train_score"].transform("max")
+        dev = pd.concat([pd.read_csv(p) for p in input.scores], ignore_index=True)
+        dev.insert(dev.columns.get_loc("tolerance") + 1, "tolerance_ms",
+                   [t * 20 if float(t).is_integer() else t * 1000 for t in dev["tolerance"]])
+        dev.merge(train, on=["method", "layer"], how="left").to_csv(output[0], index=False)
 
 
 rule train_dev:
