@@ -8,14 +8,13 @@ Layer i is `hidden_states[i]`.
 
 import argparse
 import json
-import random
 from pathlib import Path
 
 import numpy as np
 import torch
 from transformers import AutoModel, Wav2Vec2FeatureExtractor
 
-from word_circles.data import link_references, take
+from word_circles.data import take
 from word_circles.features import (SAMPLE_RATE, audio_path, configure_precision, feature_reader, load_audio, provenance,
                                    write_h5_cache)
 
@@ -166,14 +165,6 @@ def select_timit(dataset_dir, stems_file, n_utts=None, expected=None):
     return take(stems, n_utts, expected, source=str(stems_file))
 
 
-def sample_stems(stems, n_utts, seed):
-    """A sorted, seeded sample of `n_utts` stems (all of them when `n_utts` is None)."""
-    stems = sorted(stems)
-    if n_utts is None or n_utts >= len(stems):
-        return stems
-    return sorted(random.Random(seed).sample(stems, n_utts))
-
-
 def load_reference(path):
     """abstractography's .npz: a pickled dict saved positionally, or a `features=` archive. (L, T, H)."""
     archive = np.load(path, allow_pickle=True)
@@ -252,13 +243,6 @@ def main():
         ext.add_argument("utts", type=Path)
         ext.add_argument("cache_dir", type=Path)
     n_utts = lambda s: None if s == "None" else int(s)
-    sel = sub.add_parser("select-sample", help="seeded utterance sample, with its reference TextGrids")
-    sel.add_argument("utts", type=Path)
-    sel.add_argument("refs", type=Path)
-    sel.add_argument("out_utts", type=Path)
-    sel.add_argument("out_refs", type=Path)
-    sel.add_argument("--n-utts", type=n_utts, default=None)
-    sel.add_argument("--seed", type=int, default=0)
     first = sub.add_parser("select-first", help="the first n utterances by stem")
     first.add_argument("utts", type=Path)
     first.add_argument("out_utts", type=Path)
@@ -287,10 +271,7 @@ def main():
     args = parser.parse_args()
 
     if args.command.startswith("select"):
-        if args.command == "select-sample":
-            stems = sample_stems(args.utts.read_text().split(), args.n_utts, args.seed)
-            link_references(args.refs, stems, args.out_refs)
-        elif args.command == "select-first":
+        if args.command == "select-first":
             stems = take(args.utts.read_text().split(), args.n_utts)
         else:
             stems = select_timit(args.dataset_dir, args.stems, args.n_utts, args.expected)

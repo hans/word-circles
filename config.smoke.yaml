@@ -24,8 +24,7 @@ w2v2:
   layers: [8, 9]
   cache_dir: null
   # causal extraction is quadratic in length: keep the CPU smoke tiny
-  n_utts: {train: 12, dev: 6, timit: 5}
-  seed: 0
+  n_utts: {train: 12, timit: 5}
   timit_dataset: data/timit-no_repeats
   timit_stems: resources/timit_stems.txt
   timit_expected: 499

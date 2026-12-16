@@ -49,7 +49,7 @@ wildcard_constraints:
     seed=r"\d+",
     est="cpca|leace",
     layer=r"\d+",
-    corpus="train|dev|devfull|timit",
+    corpus="train|devfull|timit",
     bcorpus="timit|librispeech",
     metric_type="dissimilarity|norm_trajectory",
     tdsplit="train|devfull",
@@ -71,7 +71,7 @@ rule all:
         f"{OUT}/figures/fig6.png",
         f"{OUT}/reports/replication_report.ipynb",
         [f"{OUT}/tables/dissim_retune.csv"] if config["dissim"]["retune"] else [],
-        expand(f"{GRADED_OUT}/roseg_{{est}}_frame_graded_scores.parquet", est=["cpca", "leace"]),
+        expand(f"{GRADED_OUT}/train-tuned/timit/roseg_{{est}}_frame_graded_scores.parquet", est=["cpca", "leace"]),
         f"{OUT}/graded-baselines-timit/summary.json",
         f"{OUT}/graded-baselines-timit/boundary_scores.csv",
         [f"{W2V2_OUT}/parity.json"] if W2V2["reference_npz_dir"] else [],
@@ -516,7 +516,7 @@ rule replication_report:
 
 # ── Graded RoSeg confidence on TIMIT (abstractography) ────────────────────────
 # Causal wav2vec2 (w2v2.model); CPCA/LEACE fit per layer on the LibriSpeech train
-# sample, W tuned on a dev sample, curves exported for abstractography's sentences.
+# sample. W is tuned on train and the curves exported in the train-dev section below.
 
 
 rule w2v2_select_train:
@@ -528,20 +528,8 @@ rule w2v2_select_train:
         "python -m word_circles.causal select-first {input} {output} --n-utts {W2V2[n_utts][train]}"
 
 
-rule w2v2_select_dev:
-    input:
-        utts=f"{OUT}/utts/dev.txt",
-        refs=f"{OUT}/refs/dev",
-    output:
-        utts=f"{W2V2_OUT}/utts/dev.txt",
-        refs=directory(f"{W2V2_OUT}/refs/dev"),
-    shell:
-        "python -m word_circles.causal select-sample {input.utts} {input.refs} {output.utts} {output.refs}"
-        " --n-utts {W2V2[n_utts][dev]} --seed {W2V2[seed]}"
-
-
 rule w2v2_select_devfull:
-    """All of dev-clean, for abstractography's measures on the whole split (`dev` stays the W-tuning sample)."""
+    """All of dev-clean, the split every train-tuned method is scored on."""
     input:
         f"{OUT}/utts/dev.txt",
     output:
@@ -624,39 +612,6 @@ rule w2v2_fit_leace:
         "python -m word_circles.roseg fit-leace {params.cache} {input.ali} {output} --layer {wildcards.layer}"
         " --min-dur {params.cfg[min_dur]} --max-dur {params.cfg[max_dur]}"
         " --low-freq-threshold {params.cfg[low_freq_threshold]}"
-
-
-rule w2v2_tune_window:
-    input:
-        subspace=f"{W2V2_OUT}/roseg/subspaces/{{est}}/{{layer}}",
-        dev=w2v2_cache("dev"),
-        utts=f"{W2V2_OUT}/utts/dev.txt",
-        refs=f"{W2V2_OUT}/refs/dev",
-        evaluator=f"{TP}/evaluation",
-    output:
-        grid=f"{W2V2_OUT}/roseg/tune/{{est}}/{{layer}}/grid.csv",
-        window=f"{W2V2_OUT}/roseg/tune/{{est}}/{{layer}}/window.json",
-    params:
-        cache=lambda w, input: os.path.dirname(input.dev),
-        grid=lambda w: "" if W2V2["tune_grid"] is None else "--grid '" + json.dumps(W2V2["tune_grid"]) + "'",
-    shell:
-        "python -m word_circles.graded tune-window {input.subspace} {params.cache} {input.utts} {input.refs}"
-        " {input.evaluator} {output.grid} {output.window} {params.grid}"
-
-
-rule roseg_graded:
-    input:
-        subspaces=expand(f"{W2V2_OUT}/roseg/subspaces/{{{{est}}}}/{{layer}}", layer=W2V2["layers"]),
-        windows=expand(f"{W2V2_OUT}/roseg/tune/{{{{est}}}}/{{layer}}/window.json", layer=W2V2["layers"]),
-        timit=w2v2_cache("timit"),
-        utts=f"{W2V2_OUT}/utts/timit.txt",
-    output:
-        f"{GRADED_OUT}/roseg_{{est}}_frame_graded_scores.parquet",
-    params:
-        cache=lambda w, input: os.path.dirname(input.timit),
-    shell:
-        "python -m word_circles.graded export {params.cache} {input.utts} {output}"
-        " --subspaces {input.subspaces} --windows {input.windows}"
 
 
 def baseline_dataset(corpus):
@@ -826,7 +781,7 @@ rule td_roseg_eval:
 
 
 rule td_roseg_graded:
-    """RoSeg curves at the train-tuned W: on devfull, and on TIMIT beside the dev-sample-tuned export."""
+    """RoSeg curves at the train-tuned W, on devfull and on TIMIT (the export abstractography reads)."""
     input:
         subspaces=expand(f"{W2V2_OUT}/roseg/subspaces/{{{{est}}}}/{{layer}}", layer=W2V2["layers"]),
         windows=expand(f"{TD}/roseg/{{{{est}}}}/{{layer}}/window.json", layer=W2V2["layers"]),

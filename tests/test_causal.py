@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from word_circles.causal import (CausalWav2Vec2Features, compare, frame_count, int16_scale, peak_normalise,
-                                 peak_normalised, reference_features, sample_stems, timit_stem)
+                                 peak_normalised, reference_features, timit_stem)
 
 
 TINY = dict(hidden_size=32, num_hidden_layers=3, num_attention_heads=2, intermediate_size=64, conv_dim=(16,) * 7,
@@ -88,13 +88,6 @@ def test_int16_scale_rejects_audio_off_a_16_bit_grid():
 
 def test_timit_stem_is_speaker_folder_and_id_lower_cased():
     assert timit_stem("/data/TIMIT/TRAIN/DR1/FCJF0/SI1027.WAV", "SI1027") == "fcjf0_si1027"
-
-
-def test_sample_is_seeded_sorted_and_whole_split_when_unlimited():
-    stems = [f"u{i:03d}" for i in range(50)]
-    sample = sample_stems(stems, 10, seed=0)
-    assert sample == sorted(sample) and len(sample) == 10 and sample == sample_stems(stems[::-1], 10, seed=0)
-    assert sample_stems(stems, None, seed=0) == stems
 
 
 @pytest.mark.parametrize("n_samples, frames", [(400, 1), (639, 1), (640, 2), (16000, 50)])

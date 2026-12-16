@@ -68,7 +68,7 @@ dissim:
 
 # Graded RoSeg confidence on TIMIT for abstractography: causal wav2vec2 (abstractography's base-960h by default;
 # config.w2v2-base.yaml swaps in the self-supervised base), subspaces fit per layer on the LibriSpeech train
-# sample, W tuned on a dev sample.
+# sample, W tuned on the train sample.
 w2v2:
   model: facebook/wav2vec2-base-960h
   hf_revision: 22aad52d435eb6dbaf354bdad9b0da84ce7d6156
@@ -78,9 +78,8 @@ w2v2:
   layers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
   # root of the memory-mapped features.h5 caches (~72 GB for the 10 h train sample); null = cache_dir
   cache_dir: /scratch/jgauthier/word-circles
-  # train: first n of the 10 h sample (null = all); dev: seeded sample for tuning W; timit: first n stems
-  n_utts: {train: null, dev: 500, timit: null}
-  seed: 0
+  # train: first n of the 10 h sample (null = all); timit: first n stems
+  n_utts: {train: null, timit: null}
   timit_dataset: data/timit-no_repeats
   timit_stems: resources/timit_stems.txt
   timit_expected: 499
@@ -89,7 +88,7 @@ w2v2:
   # peak-normalise every utterance to this fraction of full scale, like abstractography's TIMIT WAVs
   # (-peak99 caches and outputs); null = native amplitude
   peak_normalise: 0.99
-  # dev grid for tuning W, wider than roseg.grid because the authors' grid put picks on its edges; null = authors' grid
+  # grid for tuning W, wider than roseg.grid because the authors' grid put picks on its edges; null = authors' grid
   tune_grid:
     prominences: [0.0, 0.087, 0.175, 0.262, 0.349, 0.436, 0.524, 0.611, 0.698, 0.785, 0.873, 0.960, 1.047]
     thetas_over_pi: [0.0625, 0.125, 0.1875, 0.25, 0.333, 0.5, 0.667, 1.0]
