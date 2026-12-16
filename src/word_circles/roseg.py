@@ -180,21 +180,22 @@ def project_utterances(subspace, cache_dir, stems, layer):
     return {stem: subspace.transform(x, n_components=2) for stem, x in zip(stems, features)}
 
 
-def predict(projected, config):
-    """Boundary times (s) per utterance; no final boundary is added."""
+def predict(projected, config, frame_offset=0.0):
+    """Boundary times (s) per utterance, frame i at (i + frame_offset) / FRAME_RATE; no final boundary is added."""
     return {
-        stem: [float(i) / FRAME_RATE for i in detect_boundaries(
+        stem: [(i + frame_offset) / FRAME_RATE for i in detect_boundaries(
             z, prominence=config["prominence"], smooth_window_size=config["smooth_window_size"],
             threshold_max_angle=config["threshold_max_angle"])]
         for stem, z in projected.items()
     }
 
 
-def score_configs(projected, configs, ref_dir, evaluator_dir):
+def score_configs(projected, configs, ref_dir, evaluator_dir, frame_offset=0.0):
     rows = []
     with tempfile.TemporaryDirectory() as work:
         for config in tqdm(configs, desc="configs", unit="config", mininterval=30):
-            result = score_boundaries(predict(projected, config), ref_dir, evaluator_dir, Path(work) / "pred")
+            result = score_boundaries(predict(projected, config, frame_offset), ref_dir, evaluator_dir,
+                                      Path(work) / "pred")
             rows.append({**config, **result.scores, "n_empty": len(result.empty)})
     return rows
 

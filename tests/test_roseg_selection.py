@@ -48,3 +48,12 @@ def test_selection_on_lowest_theta_or_extreme_prominence_is_a_grid_edge():
     assert on_grid_edge({"prominence": 0.175, "threshold_max_angle": math.pi / 4}, configs)
     assert on_grid_edge({"prominence": 0.785, "threshold_max_angle": math.pi / 2}, configs)
     assert not on_grid_edge({"prominence": 0.349, "threshold_max_angle": math.pi / 3}, configs)
+
+
+def test_predicted_frame_i_lands_at_i_plus_the_offset_in_20_ms_frames(monkeypatch):
+    import word_circles.roseg as roseg
+
+    monkeypatch.setattr(roseg, "detect_boundaries", lambda z, **kwargs: [3, 7])
+    config = {"prominence": 0.1, "smooth_window_size": 1, "threshold_max_angle": math.pi}
+    assert roseg.predict({"u": None}, config) == {"u": [0.06, 0.14]}
+    assert roseg.predict({"u": None}, config, frame_offset=0.5) == {"u": [0.07, 0.15]}

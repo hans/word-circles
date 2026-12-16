@@ -802,7 +802,7 @@ rule td_roseg_tune:
         grid=lambda w: "" if W2V2["tune_grid"] is None else "--grid '" + json.dumps(W2V2["tune_grid"]) + "'",
     shell:
         "python -m word_circles.graded tune-window {input.subspace} {params.cache} {input.utts} {input.inputs}/refs"
-        " {input.evaluator} {output.grid} {output.window} {params.grid} 2> {log}"
+        " {input.evaluator} {output.grid} {output.window} {params.grid} --frame-offset {TD_CFG[frame_offset]} 2> {log}"
 
 
 rule td_roseg_eval:
@@ -823,7 +823,7 @@ rule td_roseg_eval:
     shell:
         "python -m word_circles.graded evaluate {params.cache} {input.utts} {input.inputs}/refs {input.evaluator}"
         " {output} --subspaces {input.subspaces} --windows {input.windows} --method roseg_{wildcards.est}"
-        " --tolerances {params.tolerances} > {log} 2>&1"
+        " --tolerances {params.tolerances} --frame-offset {TD_CFG[frame_offset]} > {log} 2>&1"
 
 
 rule td_roseg_graded:

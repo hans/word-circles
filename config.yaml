@@ -121,3 +121,5 @@ train_dev:
     train: data/librispeech-train-clean-100
     devfull: data/librispeech-dev-clean
   tolerances: [1, 0.05]
+  # RoSeg boundary at frame i -> (i + frame_offset) * 20 ms; 0.5 is abstractography's frames_to_times (frame centre)
+  frame_offset: 0.5

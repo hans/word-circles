@@ -22,6 +22,7 @@ from word_circles.roseg import (_no_threshold, grid, load_subspace, predict, pro
                                 select_config, write_rows)
 
 COLUMNS = {"stem": "object", "frame": "int64", "graded_score": "float64", "layer": "int64"}
+FRAME_OFFSET_HELP = "boundary time of frame i is (i + offset) * 20 ms; 0.5 is abstractography's frame centre"
 
 
 def graded_curve(projected, window):
@@ -39,16 +40,18 @@ def select_window(rows):
         return max(thresholded, key=lambda r: r["R"]), True
 
 
-def tune_window(subspace_dir, cache_dir, utts, ref_dir, evaluator_dir, grid_csv, window_json, configs=None):
+def tune_window(subspace_dir, cache_dir, utts, ref_dir, evaluator_dir, grid_csv, window_json, configs=None,
+                frame_offset=0.0):
     """Score the RoSeg grid on dev and record the selected config's smoothing window."""
     subspace, layer = load_subspace(subspace_dir)
     stems = Path(utts).read_text().split()
     projected = project_utterances(subspace, cache_dir, stems, layer)
-    rows = score_configs(projected, grid() if configs is None else configs, ref_dir, evaluator_dir)
+    rows = score_configs(projected, grid() if configs is None else configs, ref_dir, evaluator_dir, frame_offset)
     write_rows(rows, grid_csv)
     selected, fallback = select_window(rows)
     Path(window_json).write_text(json.dumps({"layer": layer, "smooth_window_size": selected["smooth_window_size"],
-                                             "fallback_ignoring_empties": fallback, "selected": selected},
+                                             "fallback_ignoring_empties": fallback, "frame_offset": frame_offset,
+                                             "selected": selected},
                                             indent=1) + "\n")
 
 
@@ -77,7 +80,8 @@ def export(subspace_dirs, window_jsons, cache_dir, utts, out):
     df.to_parquet(out, index=False)
 
 
-def evaluate(subspace_dirs, window_jsons, cache_dir, utts, ref_dir, evaluator_dir, out_csv, method, tolerances):
+def evaluate(subspace_dirs, window_jsons, cache_dir, utts, ref_dir, evaluator_dir, out_csv, method, tolerances,
+             frame_offset=0.0):
     """Each layer's tuned config (`window.json`'s `selected`) scored on another split, once per tolerance."""
     stems = Path(utts).read_text().split()
     rows = []
@@ -85,7 +89,7 @@ def evaluate(subspace_dirs, window_jsons, cache_dir, utts, ref_dir, evaluator_di
         for subspace_dir, window_json in zip(subspace_dirs, window_jsons):
             subspace, layer = load_subspace(subspace_dir)
             selected = json.loads(Path(window_json).read_text())["selected"]
-            predictions = predict(project_utterances(subspace, cache_dir, stems, layer), selected)
+            predictions = predict(project_utterances(subspace, cache_dir, stems, layer), selected, frame_offset)
             config = {k: selected[k] for k in ("prominence", "smooth_window_size", "threshold_max_angle")}
             for tolerance in tolerances:
                 result = score_boundaries(predictions, ref_dir, evaluator_dir, Path(work) / "pred", tolerance)
@@ -101,6 +105,7 @@ def main():
     tun = sub.add_parser("tune-window")
     for name in ("subspace_dir", "cache_dir", "utts", "ref_dir", "evaluator_dir", "grid_csv", "window_json"):
         tun.add_argument(name, type=Path)
+    tun.add_argument("--frame-offset", type=float, default=0.0, help=FRAME_OFFSET_HELP)
     tun.add_argument("--grid", type=json.loads, default=None,
                      help='reduced grid as JSON {"prominences": [...], "thetas_over_pi": [...], "windows": [...]}')
     exp = sub.add_parser("export")
@@ -115,6 +120,7 @@ def main():
     ev.add_argument("--subspaces", type=Path, nargs="+", required=True)
     ev.add_argument("--windows", type=Path, nargs="+", required=True)
     ev.add_argument("--method", required=True)
+    ev.add_argument("--frame-offset", type=float, default=0.0, help=FRAME_OFFSET_HELP)
     ev.add_argument("--tolerances", nargs="+", required=True, help="evaluator tolerances: whole = frames, else s")
     args = parser.parse_args()
 
@@ -124,7 +130,7 @@ def main():
             configs = grid(args.grid["prominences"], [t * math.pi for t in args.grid["thetas_over_pi"]],
                            args.grid["windows"])
         tune_window(args.subspace_dir, args.cache_dir, args.utts, args.ref_dir, args.evaluator_dir, args.grid_csv,
-                    args.window_json, configs)
+                    args.window_json, configs, args.frame_offset)
     else:
         if len(args.subspaces) != len(args.windows):
             raise SystemExit("--subspaces and --windows must pair up")
@@ -132,7 +138,7 @@ def main():
             export(args.subspaces, args.windows, args.cache_dir, args.utts, args.out)
         else:
             evaluate(args.subspaces, args.windows, args.cache_dir, args.utts, args.ref_dir, args.evaluator_dir,
-                     args.out_csv, args.method, args.tolerances)
+                     args.out_csv, args.method, args.tolerances, args.frame_offset)
 
 
 if __name__ == "__main__":
