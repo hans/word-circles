@@ -615,10 +615,12 @@ rule w2v2_fit_leace:
 
 
 def baseline_cfg(corpus):
-    """TIMIT's baseline config; LibriSpeech's are the train-dev splits: train on the train sample, score devfull."""
+    """TIMIT's baseline config; LibriSpeech's are the train-dev splits: train on the train sample, score all of
+    dev-clean. The stem lists are the model-independent ones the w2v2 lists copy, so every model shares one set of
+    baselines; `td_baselines` checks them against each model's references."""
     if corpus == "librispeech":
-        return {"dataset": TD_CFG["datasets"]["train"], "train_stems": f"{W2V2_OUT}/utts/train.txt",
-                "eval_dataset": TD_CFG["datasets"]["devfull"], "eval_stems": f"{W2V2_OUT}/utts/devfull.txt"}
+        return {"dataset": TD_CFG["datasets"]["train"], "train_stems": f"{OUT}/utts/train.txt",
+                "eval_dataset": TD_CFG["datasets"]["devfull"], "eval_stems": f"{OUT}/utts/dev.txt"}
     return config["baselines"][corpus]
 
 
