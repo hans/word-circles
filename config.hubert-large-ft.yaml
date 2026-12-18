@@ -9,3 +9,11 @@ w2v2:
   layers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
   # abstractography's reference .npz are wav2vec2-base features
   reference_npz_dir: null
+  # LEACE only, on a 240-config grid: drops theta_max = pi (never eligible for selection), prominences 0 and 1.047 and
+  # the values between picks. Replayed on the four base models' 52 LEACE layer grids, it changes no selected R by
+  # more than 0.0003 and no model's best layer.
+  estimators: [leace]
+  tune_grid:
+    prominences: [0.087, 0.175, 0.262, 0.349, 0.436, 0.611, 0.785, 0.960]
+    thetas_over_pi: [0.125, 0.1875, 0.25, 0.333, 0.667]
+    windows: [1, 2, 3, 5, 8, 10]

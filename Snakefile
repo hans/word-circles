@@ -71,7 +71,7 @@ rule all:
         f"{OUT}/figures/fig6.png",
         f"{OUT}/reports/replication_report.ipynb",
         [f"{OUT}/tables/dissim_retune.csv"] if config["dissim"]["retune"] else [],
-        expand(f"{GRADED_OUT}/train-tuned/timit/roseg_{{est}}_frame_graded_scores.parquet", est=["cpca", "leace"]),
+        expand(f"{GRADED_OUT}/train-tuned/timit/roseg_{{est}}_frame_graded_scores.parquet", est=W2V2["estimators"]),
         f"{OUT}/graded-baselines-timit/summary.json",
         f"{OUT}/graded-baselines-timit/boundary_scores.csv",
         [f"{W2V2_OUT}/parity.json"] if W2V2["reference_npz_dir"] else [],
@@ -961,8 +961,9 @@ rule td_scores:
     input:
         baselines=rules.td_baselines.output.scores,
         scores=expand(f"{TD}/scores/{{method}}.csv",
-                      method=["roseg_cpca", "roseg_leace", "dissimilarity", "norm_trajectory", "rsa"]),
-        roseg=expand(f"{TD}/roseg/{{est}}/{{layer}}/window.json", est=["cpca", "leace"], layer=W2V2["layers"]),
+                      method=[f"roseg_{est}" for est in W2V2["estimators"]]
+                      + ["dissimilarity", "norm_trajectory", "rsa"]),
+        roseg=expand(f"{TD}/roseg/{{est}}/{{layer}}/window.json", est=W2V2["estimators"], layer=W2V2["layers"]),
         abst=expand(f"{TD}/abst/{{method}}/{{layer}}.json", method=["dissimilarity", "norm_trajectory", "rsa"],
                     layer=W2V2["layers"]),
     output:
@@ -996,4 +997,4 @@ rule train_dev:
         f"{TD}/dev_scores.csv",
         f"{TD}/xcorr/graded_metrics_xcorr_summary.csv",
         expand(f"{GRADED_OUT}/train-tuned/{{gcorpus}}/roseg_{{est}}_frame_graded_scores.parquet",
-               gcorpus=["devfull", "timit"], est=["cpca", "leace"]),
+               gcorpus=["devfull", "timit"], est=W2V2["estimators"]),

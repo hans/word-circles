@@ -88,6 +88,8 @@ w2v2:
   # peak-normalise every utterance to this fraction of full scale, like abstractography's TIMIT WAVs
   # (-peak99 caches and outputs); null = native amplitude
   peak_normalise: 0.99
+  # RoSeg subspace estimators to tune, score and export
+  estimators: [cpca, leace]
   # grid for tuning W, wider than roseg.grid because the authors' grid put picks on its edges; null = authors' grid
   tune_grid:
     prominences: [0.0, 0.087, 0.175, 0.262, 0.349, 0.436, 0.524, 0.611, 0.698, 0.785, 0.873, 0.960, 1.047]
