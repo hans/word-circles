@@ -38,8 +38,6 @@ class CausalWav2Vec2Features:
     """
 
     def __init__(self, model, processor, device, batch_size=32):
-        if model.config.do_stable_layer_norm:
-            raise NotImplementedError("stable-layer-norm models are unverified: L0 is not encoder.layer_norm's output")
         self.model = model.to(device).eval()
         self.processor = processor
         self.device = device
@@ -60,38 +58,44 @@ class CausalWav2Vec2Features:
         return (projected[0] if isinstance(projected, tuple) else projected)[0]
 
     def _encode(self, embeddings):
-        """[L0, ..., L12] as (B, T_max, H) for right-padded `embeddings`."""
+        """[L0, ..., Ln] as (B, H): each right-padded sequence of `embeddings` at its last position."""
         lengths = [len(e) for e in embeddings]
         hidden = torch.zeros(len(embeddings), max(lengths), embeddings[0].shape[-1], device=self.device)
         mask = torch.zeros(len(embeddings), max(lengths), dtype=torch.bool, device=self.device)
         for j, e in enumerate(embeddings):
             hidden[j, :len(e)] = e
             mask[j, :len(e)] = True
-        # Wav2Vec2Encoder does not return hidden states itself; L0 is its input layer norm's output.
+        rows = torch.arange(len(embeddings), device=self.device)
+        last = torch.tensor(lengths, device=self.device) - 1
+        # The encoders do not return hidden states themselves. Li is layer i's output, and L0 the input layer
+        # norm's output (post-LN, base models) or layer 1's input (stable-LN, large models). As in transformers 5's
+        # `hidden_states`, the stable-LN encoder's final layer norm is not applied to Ln.
         states = []
-        keep = lambda module, args, output: states.append(output[0] if isinstance(output, tuple) else output)
-        hooks = [self.model.encoder.layer_norm.register_forward_hook(keep)]
-        hooks += [layer.register_forward_hook(keep) for layer in self.model.encoder.layers]
+        keep = lambda state: states.append(state[rows, last])
+        keep_output = lambda module, args, output: keep(output[0] if isinstance(output, tuple) else output)
+        encoder = self.model.encoder
+        if self.model.config.do_stable_layer_norm:
+            hooks = [encoder.layers[0].register_forward_pre_hook(lambda module, args: keep(args[0]))]
+        else:
+            hooks = [encoder.layer_norm.register_forward_hook(keep_output)]
+        hooks += [layer.register_forward_hook(keep_output) for layer in encoder.layers]
         try:
-            self.model.encoder(hidden, attention_mask=mask)
+            encoder(hidden, attention_mask=mask)
         finally:
             for hook in hooks:
                 hook.remove()
         return states
 
     def __call__(self, wav):
-        """Return [L0, ..., L12] as (len(wav) // 320, 768) float32 arrays."""
+        """Return [L0, ..., Ln] as (len(wav) // 320, H) float32 arrays."""
         n_frames = frame_count(len(wav))
         layers = [[] for _ in range(self.model.config.num_hidden_layers + 1)]
         with torch.inference_mode():
             for start in range(0, n_frames, self.batch_size):
                 frames = range(start, min(start + self.batch_size, n_frames))
                 embeddings = [self._embed(wav[:f * HOP + WIN]) for f in frames]
-                states = self._encode(embeddings)
-                last = torch.tensor([len(e) - 1 for e in embeddings], device=self.device)
-                rows = torch.arange(len(embeddings), device=self.device)
-                for layer, state in zip(layers, states):
-                    layer.append(state[rows, last].float().cpu().numpy())
+                for layer, state in zip(layers, self._encode(embeddings), strict=True):
+                    layer.append(state.float().cpu().numpy())
         return [np.concatenate(layer) for layer in layers]
 
 

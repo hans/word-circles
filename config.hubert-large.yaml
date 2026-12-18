@@ -1,0 +1,11 @@
+# Overlay on config.yaml: graded RoSeg confidence from the self-supervised HuBERT large (Libri-Light 60k h, no ASR
+# fine-tuning), all 25 layers. Caches go to hubert-large-ll60k-causal-peak99/ (~310 GB), outputs to
+# w2v2-hubert-large-ll60k-peak99/ and graded-hubert-large-ll60k-peak99/.
+w2v2:
+  model: facebook/hubert-large-ll60k
+  hf_revision: ff022d095678a2995f3c49bab18a96a9e553f782
+  # 24 Transformer layers x 1024; a smaller batch than base's 32 to fit a 12 GB card
+  batch_size: 16
+  layers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+  # abstractography's reference .npz are wav2vec2-base features
+  reference_npz_dir: null
