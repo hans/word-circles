@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from word_circles.baselines import (BOUNDARY, HOP, START, Cohort, KneserNey, auroc, average_precision, cohort_scores,
-                                    frame_span, graded_frames, held_out_tables, phone_scores, split_held_out,
+from word_circles.baselines import (BASELINE_LAYER, BOUNDARY, HOP, START, Cohort, KneserNey, auroc,
+                                    average_precision, cohort_scores, frame_span, graded_frames, held_out_tables, phone_scores, split_held_out,
                                     training_stream, tune_discount, utterance_words, vocabulary)
 
 
@@ -81,10 +81,9 @@ def test_frame_span_matches_the_rsa_binning():
 
 
 def test_graded_frames_hold_scores_over_spans_and_leave_gaps_uncovered():
-    df = graded_frames("u", [(2, 4), (5, 6)], [0.5, 0.7], 8, layers=[0, 1])
-    assert df[df.layer == 0][["frame", "graded_score"]].values.tolist() == [[2, 0.5], [3, 0.5], [5, 0.7]]
-    assert sorted(df.layer.unique()) == [0, 1]
-    assert not df.duplicated(["stem", "frame", "layer"]).any()
+    df = graded_frames("u", [(2, 4), (5, 6)], [0.5, 0.7], 8)
+    assert df[["frame", "graded_score"]].values.tolist() == [[2, 0.5], [3, 0.5], [5, 0.7]]
+    assert df.layer.unique().tolist() == [BASELINE_LAYER]
 
 
 def test_auroc_and_ap_on_a_perfect_ranking():

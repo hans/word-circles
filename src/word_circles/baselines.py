@@ -24,6 +24,7 @@ START = "<s>"
 ORDER = 4
 DISCOUNTS = (0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95)
 HELD_OUT_FRACTION = 0.1
+BASELINE_LAYER = 0
 COLUMNS = {"stem": "object", "frame": "int64", "graded_score": "float64", "layer": "int64"}
 
 
@@ -269,14 +270,16 @@ def frame_span(start, stop, n_frames):
     return f0, min(max(f0 + 1, stop // HOP), n_frames)
 
 
-def graded_frames(stem, spans, scores, n_frames, layers):
-    """Rows (stem, frame, graded_score, layer): each phone's score held over its frame span, later phones winning."""
+def graded_frames(stem, spans, scores, n_frames):
+    """Rows (stem, frame, graded_score, layer): each phone's score held over its frame span, later phones winning.
+
+    The scores come from no model layer; `layer` is `BASELINE_LAYER` so the rows fit the graded-score schema.
+    """
     held = np.full(n_frames, np.nan)
     for (f0, f1), score in zip(spans, scores):
         held[f0:f1] = score
     frames = np.flatnonzero(~np.isnan(held))
-    return pd.concat([pd.DataFrame({"stem": stem, "frame": frames, "graded_score": held[frames], "layer": layer})
-                      for layer in layers], ignore_index=True)
+    return pd.DataFrame({"stem": stem, "frame": frames, "graded_score": held[frames], "layer": BASELINE_LAYER})
 
 
 def auroc(labels, scores):
@@ -292,7 +295,7 @@ def average_precision(labels, scores):
     return float((precision * hits).sum() / hits.sum())
 
 
-def export(train_dir, eval_dir, tune_json, out_dir, corpus, layers, eval_stems=None, train_stems=None):
+def export(train_dir, eval_dir, tune_json, out_dir, corpus, eval_stems=None, train_stems=None):
     stem_for = STEM_FUNCTIONS[corpus]
     eval_keep = read_stems(eval_stems)
     train = load_utterances(train_dir, stem_for, keep=read_stems(train_stems), exclude=eval_keep)
@@ -309,7 +312,7 @@ def export(train_dir, eval_dir, tune_json, out_dir, corpus, layers, eval_stems=N
         for name, rows in (("b3", b3), ("b4", b4)):
             phones[name].extend({"stem": stem, **r} for r in rows)
             for kind in ("prior", "posterior"):
-                frames[name, kind].append(graded_frames(stem, spans, [r[kind] for r in rows], n_frames, layers))
+                frames[name, kind].append(graded_frames(stem, spans, [r[kind] for r in rows], n_frames))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     summary = {"n_train_utterances": len(train), "n_eval_utterances": len(evals), "discount": discount}
@@ -346,8 +349,6 @@ def main():
     for name in ("export", "held-out"):
         sub.choices[name].add_argument("--tune", type=Path, required=True, help="tune.json from `tune`")
     sub.choices["held-out"].add_argument("out_dir", type=Path)
-    sub.choices["export"].add_argument("--layers", type=lambda v: [int(x) for x in v.split(",")], required=True,
-                                        help="comma-separated layers; the score is written once per layer")
     sub.choices["export"].add_argument("out_dir", type=Path)
     args = parser.parse_args()
     if args.command == "tune":
@@ -355,7 +356,7 @@ def main():
     elif args.command == "held-out":
         held_out(args.train, args.tune, args.out_dir, args.corpus, args.eval_stems, args.train_stems)
     else:
-        export(args.train, args.eval, args.tune, args.out_dir, args.corpus, args.layers, args.eval_stems, args.train_stems)
+        export(args.train, args.eval, args.tune, args.out_dir, args.corpus, args.eval_stems, args.train_stems)
 
 
 if __name__ == "__main__":

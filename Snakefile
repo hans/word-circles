@@ -671,11 +671,10 @@ rule baselines_graded:
         expand(f"{OUT}/graded-baselines-{{{{bcorpus}}}}/{{model}}_phones.parquet", model=["b3", "b4"]),
     params:
         out_dir=lambda w, output: os.path.dirname(output[0]),
-        layers=layers_csv(W2V2["layers"]),
         train_stems=lambda w, input: f"--train-stems {input.train_stems[0]}" if input.train_stems else "",
     shell:
         "python -m word_circles.baselines export --corpus {wildcards.bcorpus} --train {input.train}"
-        " {params.train_stems} --eval {input.eval} --eval-stems {input.stems} --tune {input.tune} --layers {params.layers}"
+        " {params.train_stems} --eval {input.eval} --eval-stems {input.stems} --tune {input.tune}"
         " {params.out_dir}"
 
 
