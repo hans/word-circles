@@ -5,6 +5,11 @@ writes one `.list` per utterance and runs `boundary_eval.py` as a subprocess
 with `--alignment_type=words --tolerance 1` (one 20 ms frame) unless another
 tolerance is given: the evaluator reads a whole number as frames and anything
 else as seconds.
+
+The evaluator's token metrics (`token_*`) treat every interval of the words tier
+as a token, the empty-text silences included; the paper's numbers are scored
+that way, so they stay as the evaluator reports them. `score_boundaries` adds
+`word_token_*`, scored by `word_token_counts` over the words alone.
 """
 
 import argparse
@@ -19,10 +24,14 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import textgrids
+
 # The evaluator crashes on an empty `.list`. A single boundary at frame 1 is a
 # near-certain miss; a leading 0.0 would be dropped by the evaluator, and a
 # last-frame placeholder would trigger its last-boundary rule.
 EMPTY_PLACEHOLDER_S = 0.02
+
+MS_PER_FRAME = 20
 
 _OUTPUT_KEYS = {
     "Precision": "precision",
@@ -61,6 +70,52 @@ def check_stems(predictions, ref_dir):
         raise ValueError(f"prediction stems != reference stems; missing: {missing}; extra: {extra}")
 
 
+def word_token_counts(seg, words, tolerance):
+    """(n_seg, n_ref, n_hit) of word tokens, scored as the evaluator's `eval_token_boundaries` but over words only.
+
+    `seg` holds each utterance's predicted boundaries and `words` its (start, end) word intervals, silences left out,
+    both in the units of `tolerance`. A predicted token is a pair of consecutive boundaries from 0, as in the
+    evaluator. A reference word is hit by a predicted token whose start and end both lie within `tolerance` of the
+    word's, each word at most once. A predicted token that misses is counted only if its midpoint lies inside a word:
+    one centred in a silence cannot be told from a word and is not a false word.
+    """
+    n_seg = n_ref = n_hit = 0
+    for boundaries, utt_words in zip(seg, words):
+        n_ref += len(utt_words)
+        open_words = list(utt_words)
+        for lo, hi in zip([0, *boundaries], boundaries):
+            hit = next((w for w in open_words if abs(lo - w[0]) <= tolerance and abs(hi - w[1]) <= tolerance), None)
+            if hit is not None:
+                open_words.remove(hit)
+                n_hit += 1
+                n_seg += 1
+            elif any(a - tolerance <= (lo + hi) / 2 <= b + tolerance for a, b in utt_words):
+                n_seg += 1
+    return n_seg, n_ref, n_hit
+
+
+def word_token_scores(predictions, ref_dir, be, tolerance):
+    """Word-only token precision, recall and F1 of boundary times (seconds) against the `words` tiers in `ref_dir`.
+
+    Times and intervals are converted as the evaluator does: to frames for a whole tolerance, else left in seconds.
+    """
+    frames = float(tolerance) % 1 == 0
+
+    def convert(seconds):
+        return int(be.get_frame_num(float(seconds), ms_per_frame=MS_PER_FRAME)) if frames else float(seconds)
+
+    seg, words = [], []
+    for stem in sorted(predictions):
+        times = list(predictions[stem])
+        if times and float(times[0]) == 0.0:  # the evaluator drops a leading 0.0
+            times = times[1:]
+        seg.append([convert(t) for t in times])
+        tier = textgrids.TextGrid(Path(ref_dir) / f"{stem}.TextGrid")["words"]
+        words.append([(convert(iv.xmin), convert(iv.xmax)) for iv in tier if iv.text != ""])
+    precision, recall, f1 = be.get_p_r_f1(*word_token_counts(seg, words, float(tolerance)))
+    return {"word_token_precision": precision, "word_token_recall": recall, "word_token_F1": f1}
+
+
 def score_boundaries(predictions, ref_dir, evaluator_dir, work_dir, tolerance="1"):
     """Score predicted boundary times (seconds) against the `words` tier in `ref_dir`.
 
@@ -89,7 +144,10 @@ def score_boundaries(predictions, ref_dir, evaluator_dir, work_dir, tolerance="1
         capture_output=True, text=True, check=True,
     ).stdout
     parsed = dict(_NUMBER_RE.findall(out))
-    return EvalResult(scores={key: float(parsed[name]) for name, key in _OUTPUT_KEYS.items()}, empty=empty)
+    scores = {key: float(parsed[name]) for name, key in _OUTPUT_KEYS.items()}
+    scored = {stem: list(times) or [EMPTY_PLACEHOLDER_S] for stem, times in predictions.items()}
+    scores.update(word_token_scores(scored, ref_dir, load_evaluator(evaluator_dir), tolerance))
+    return EvalResult(scores=scores, empty=empty)
 
 
 def write_scores(result, scores_path, empty_path, method):

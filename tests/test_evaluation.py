@@ -26,7 +26,9 @@ def test_predicting_every_reference_end_scores_perfectly(ref_dir, evaluator_dir,
     predictions = {stem: [0.2, 0.6, 1.0, 1.2] for stem in ("a-1-0000", "a-1-0001")}
     result = score_boundaries(predictions, ref_dir, evaluator_dir, tmp_path / "work")
     assert result.scores == pytest.approx({"precision": 1.0, "recall": 1.0, "F1": 1.0, "OS": 0.0, "R": 1.0,
-                                           "token_precision": 1.0, "token_recall": 1.0, "token_F1": 1.0})
+                                           "token_precision": 1.0, "token_recall": 1.0, "token_F1": 1.0,
+                                           "word_token_precision": 1.0, "word_token_recall": 1.0,
+                                           "word_token_F1": 1.0})
     assert result.empty == []
 
 
@@ -45,3 +47,31 @@ def test_whole_tolerance_counts_frames_and_fractional_counts_seconds(ref_dir, ev
     seconds = score_boundaries(late, ref_dir, evaluator_dir, tmp_path / "w2", tolerance=0.05)
     assert seconds.scores["recall"] == pytest.approx(1.0)
     assert frame.scores["recall"] < 0.5
+
+
+def test_token_scores_count_words_only_not_silences(ref_dir, evaluator_dir, tmp_path):
+    # The words are hit but one boundary is missing inside the leading silence: the evaluator's token recall would
+    # also lose the silence token (0, 0.2); the word-only recall must not.
+    predictions = {stem: [0.6, 1.0] for stem in ("a-1-0000", "a-1-0001")}
+    result = score_boundaries(predictions, ref_dir, evaluator_dir, tmp_path / "work")
+    # (0, 0.6) misses the first word's start; (0.6, 1.0) hits the second word.
+    assert result.scores["word_token_recall"] == pytest.approx(0.5)
+    assert result.scores["word_token_precision"] == pytest.approx(0.5)
+    assert result.scores["token_recall"] < 0.5  # the evaluator's recall is over 4 tokens, silences included
+
+
+def test_token_scores_match_the_evaluator_when_the_tier_has_no_silence(evaluator_dir, tmp_path):
+    from word_circles.evaluation import load_evaluator, word_token_scores
+
+    words = [(0.0, 0.3, "a"), (0.3, 0.7, "b"), (0.7, 1.2, "c")]
+    d = tmp_path / "refs"
+    d.mkdir()
+    for stem in ("a-1-0000", "a-1-0001"):
+        write_words_textgrid(d / f"{stem}.TextGrid", {"words": words})
+    be = load_evaluator(evaluator_dir)
+    preds = {"a-1-0000": [0.3, 0.7, 1.2], "a-1-0001": [0.32, 0.9, 1.2]}
+    ours = word_token_scores(preds, d, be, 1)
+    seg = [[15, 35, 60], [16, 45, 60]]
+    ref = [[15, 35, 60], [15, 35, 60]]
+    theirs = be.get_p_r_f1(*be.eval_token_boundaries(seg, ref, tolerance=1))
+    assert (ours["word_token_precision"], ours["word_token_recall"], ours["word_token_F1"]) == pytest.approx(theirs)
