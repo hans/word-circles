@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from concept_analysis.trajectory import get_sequence_relative_angles, smoothing
 
-from word_circles.evaluation import score_boundaries
+from word_circles.evaluation import score_boundaries, write_predictions
 from word_circles.roseg import (_no_threshold, grid, load_subspace, predict, project_utterances, score_configs,
                                 select_config, write_rows)
 
@@ -80,9 +80,12 @@ def export(subspace_dirs, window_jsons, cache_dir, utts, out):
     df.to_parquet(out, index=False)
 
 
-def evaluate(subspace_dirs, window_jsons, cache_dir, utts, ref_dir, evaluator_dir, out_csv, method, tolerances,
-             frame_offset=0.0):
-    """Each layer's tuned config (`window.json`'s `selected`) scored on another split, once per tolerance."""
+def evaluate(subspace_dirs, window_jsons, cache_dir, utts, ref_dir, evaluator_dir, out_csv, predictions_dir, method,
+             tolerances, frame_offset=0.0):
+    """Each layer's tuned config (`window.json`'s `selected`) scored on another split, once per tolerance.
+
+    The scored boundaries go to `predictions_dir/{layer}.json`.
+    """
     stems = Path(utts).read_text().split()
     rows = []
     with tempfile.TemporaryDirectory() as work:
@@ -90,6 +93,7 @@ def evaluate(subspace_dirs, window_jsons, cache_dir, utts, ref_dir, evaluator_di
             subspace, layer = load_subspace(subspace_dir)
             selected = json.loads(Path(window_json).read_text())["selected"]
             predictions = predict(project_utterances(subspace, cache_dir, stems, layer), selected, frame_offset)
+            write_predictions(predictions, Path(predictions_dir) / f"{layer}.json")
             config = {k: selected[k] for k in ("prominence", "smooth_window_size", "threshold_max_angle")}
             for tolerance in tolerances:
                 result = score_boundaries(predictions, ref_dir, evaluator_dir, Path(work) / "pred", tolerance)
@@ -115,7 +119,7 @@ def main():
     exp.add_argument("--subspaces", type=Path, nargs="+", required=True)
     exp.add_argument("--windows", type=Path, nargs="+", required=True)
     ev = sub.add_parser("evaluate", help="score each layer's tuned config on another split")
-    for name in ("cache_dir", "utts", "ref_dir", "evaluator_dir", "out_csv"):
+    for name in ("cache_dir", "utts", "ref_dir", "evaluator_dir", "out_csv", "predictions_dir"):
         ev.add_argument(name, type=Path)
     ev.add_argument("--subspaces", type=Path, nargs="+", required=True)
     ev.add_argument("--windows", type=Path, nargs="+", required=True)
@@ -138,7 +142,7 @@ def main():
             export(args.subspaces, args.windows, args.cache_dir, args.utts, args.out)
         else:
             evaluate(args.subspaces, args.windows, args.cache_dir, args.utts, args.ref_dir, args.evaluator_dir,
-                     args.out_csv, args.method, args.tolerances, args.frame_offset)
+                     args.out_csv, args.predictions_dir, args.method, args.tolerances, args.frame_offset)
 
 
 if __name__ == "__main__":

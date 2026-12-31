@@ -22,7 +22,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from word_circles.baseline_eval import textgrid_text, words_tier
-from word_circles.evaluation import score_boundaries
+from word_circles.evaluation import score_boundaries, write_predictions
 from word_circles.features import feature_reader
 
 SAMPLE_RATE = 16000
@@ -187,8 +187,9 @@ def tune_wbc(ab, inputs_dir, cache_dir, layer, metric_type, tol, out_json, out_c
 
 
 def eval_wbc(ab, inputs_dir, cache_dir, tune_jsons, refs, evaluator_dir, tolerances, out_scores, out_graded,
-             out_grid_csv):
-    """Each layer's train-tuned config on the split: pinned-evaluator scores and smoothed curves."""
+             out_grid_csv, out_predictions):
+    """Each layer's train-tuned config on the split: pinned-evaluator scores, smoothed curves and the scored
+    boundaries (`out_predictions/{layer}.json`)."""
     stems, _, _ = load_split(ab, inputs_dir)
     tuned = [json.loads(Path(p).read_text()) for p in tune_jsons]
     rows, frames = [], []
@@ -202,6 +203,7 @@ def eval_wbc(ab, inputs_dir, cache_dir, tune_jsons, refs, evaluator_dir, toleran
             curve = ab.wbc.smooth(ab.wbc.compute_dissimilarity(x, metric), W)
             frames.append(pd.DataFrame({"stem": stem, "frame": np.arange(len(curve)), "graded_score": curve,
                                         "layer": layer}))
+        write_predictions(predictions, Path(out_predictions) / f"{layer}.json")
         rows += score_rows(predictions, refs, evaluator_dir, tolerances, method=cfg["metric_type"], layer=layer,
                            config=json.dumps({"metric": metric, "W": W, "prominence": P}))
         print(f"{cfg['metric_type']} layer {layer} scored", flush=True)
@@ -240,8 +242,9 @@ def tune_rsa(ab, inputs_dir, cache_dir, layer, tol, out_json, n_folds=5, seed=42
 
 
 def eval_rsa(ab, train_inputs, train_cache, inputs_dir, cache_dir, tune_jsons, refs, evaluator_dir, tolerances,
-             out_scores, out_graded, out_best_json, out_layers_csv, min_count=5):
-    """Prototypes from all of train per layer, scored frame by frame on the split."""
+             out_scores, out_graded, out_best_json, out_layers_csv, out_predictions, min_count=5):
+    """Prototypes from all of train per layer, scored frame by frame on the split; the scored boundaries go to
+    `out_predictions/{layer}.json`."""
     _, train_phones, _ = load_split(ab, train_inputs)
     stems, phones, _ = load_split(ab, inputs_dir)
     tuned = [json.loads(Path(p).read_text()) for p in tune_jsons]
@@ -260,6 +263,7 @@ def eval_rsa(ab, train_inputs, train_cache, inputs_dir, cache_dir, tune_jsons, r
             predictions[stem] = ab.rsa.frame_boundaries_from_scores(scores, extraction="threshold").tolist()
             kept = np.where(~np.isnan(scores))[0]
             frames.append(pd.DataFrame({"stem": stem, "frame": kept, "graded_score": scores[kept], "layer": layer}))
+        write_predictions(predictions, Path(out_predictions) / f"{layer}.json")
         rows += score_rows(predictions, refs, evaluator_dir, tolerances, method="rsa", layer=layer,
                            config=json.dumps({"n_prototypes": len(prototypes)}))
         print(f"rsa layer {layer} scored", flush=True)
@@ -329,6 +333,7 @@ def main():
         cmd.add_argument("evaluator_dir", type=Path)
         cmd.add_argument("out_scores", type=Path)
         cmd.add_argument("out_graded", type=Path)
+        cmd.add_argument("--predictions-dir", type=Path, required=True, help="each layer's scored boundaries")
         cmd.add_argument("--tune", type=Path, nargs="+", required=True, help="per-layer tune JSONs")
         cmd.add_argument("--tolerances", nargs="+", required=True, help="evaluator tolerances: whole = frames, else s")
     ew.add_argument("out_grid_csv", type=Path, help="per-layer train bests, as wb_classifier's grid_search_per_layer.csv")
@@ -353,11 +358,11 @@ def main():
         tune_rsa(ab, args.inputs, args.cache_dir, args.layer, args.tol, args.out_json)
     elif args.command == "eval-wbc":
         eval_wbc(ab, args.inputs, args.cache_dir, args.tune, args.inputs / "refs", args.evaluator_dir,
-                 args.tolerances, args.out_scores, args.out_graded, args.out_grid_csv)
+                 args.tolerances, args.out_scores, args.out_graded, args.out_grid_csv, args.predictions_dir)
     elif args.command == "eval-rsa":
         eval_rsa(ab, args.train_inputs, args.train_cache, args.inputs, args.cache_dir, args.tune, args.inputs / "refs",
                  args.evaluator_dir, args.tolerances, args.out_scores, args.out_graded, args.out_best_json,
-                 args.out_layers_csv)
+                 args.out_layers_csv, args.predictions_dir)
     else:
         xcorr(ab, args.inputs, args.cache_dir, args.dissim_grid_csv, args.normtraj_grid_csv, args.rsa_best_json,
               args.rsa_graded, args.out_dir, args.n_jobs)

@@ -774,7 +774,8 @@ rule td_roseg_eval:
         inputs=f"{TD}/inputs/devfull",
         evaluator=f"{TP}/evaluation",
     output:
-        f"{TD}/scores/roseg_{{est}}.csv",
+        scores=f"{TD}/scores/roseg_{{est}}.csv",
+        predictions=directory(f"{TD}/predictions/roseg_{{est}}"),
     log:
         f"{TD}/logs/roseg_eval_{{est}}.log",
     params:
@@ -782,7 +783,8 @@ rule td_roseg_eval:
         tolerances=" ".join(map(str, TD_CFG["tolerances"])),
     shell:
         "python -m word_circles.graded evaluate {params.cache} {input.utts} {input.inputs}/refs {input.evaluator}"
-        " {output} --subspaces {input.subspaces} --windows {input.windows} --method roseg_{wildcards.est}"
+        " {output.scores} {output.predictions} --subspaces {input.subspaces} --windows {input.windows}"
+        " --method roseg_{wildcards.est}"
         " --tolerances {params.tolerances} --frame-offset {TD_CFG[frame_offset]} > {log} 2>&1"
 
 
@@ -850,6 +852,7 @@ rule td_eval_wbc:
         scores=f"{TD}/scores/{{metric_type}}.csv",
         graded=f"{GRADED_OUT}/train-tuned/devfull/{{metric_type}}_frame_graded_scores.parquet",
         grid=f"{TD}/abst/{{metric_type}}/grid_search_per_layer.csv",
+        predictions=directory(f"{TD}/predictions/{{metric_type}}"),
     log:
         f"{TD}/logs/eval_{{metric_type}}.log",
     params:
@@ -858,7 +861,7 @@ rule td_eval_wbc:
         tolerances=" ".join(map(str, TD_CFG["tolerances"])),
     shell:
         "{params.cmd} {input.inputs} {params.cache} {input.evaluator} {output.scores} {output.graded} {output.grid}"
-        " --tune {input.tune} --tolerances {params.tolerances} > {log} 2>&1"
+        " --tune {input.tune} --tolerances {params.tolerances} --predictions-dir {output.predictions} > {log} 2>&1"
 
 
 rule td_eval_rsa:
@@ -874,6 +877,7 @@ rule td_eval_rsa:
         graded=f"{GRADED_OUT}/train-tuned/devfull/rsa_frame_graded_scores.parquet",
         best=f"{TD}/abst/rsa/rsa_wbc_best.json",
         layers=f"{TD}/abst/rsa/rsa_wbc_layer_results.csv",
+        predictions=directory(f"{TD}/predictions/rsa"),
     log:
         f"{TD}/logs/eval_rsa.log",
     params:
@@ -884,7 +888,7 @@ rule td_eval_rsa:
     shell:
         "{params.cmd} {input.inputs} {params.dev} {input.evaluator} {output.scores} {output.graded} {output.best}"
         " {output.layers} --train-inputs {input.train_inputs} --train-cache {params.train} --tune {input.tune}"
-        " --tolerances {params.tolerances} > {log} 2>&1"
+        " --tolerances {params.tolerances} --predictions-dir {output.predictions} > {log} 2>&1"
 
 
 rule td_xcorr:
@@ -943,6 +947,7 @@ rule td_baselines:
         scores=f"{TD}/scores/baselines.csv",
         refs=directory(f"{TD}/baselines/heldout_refs"),
         grids=directory(f"{TD}/baselines/boundary_eval"),
+        predictions=directory(f"{TD}/predictions/baselines"),
     log:
         f"{TD}/logs/baselines.log",
     params:
@@ -951,7 +956,8 @@ rule td_baselines:
         "python -m word_circles.baseline_eval train-dev --heldout-phones {input.heldout}"
         " --heldout-stems {input.heldout_stems} --train-refs {input.train_inputs}/refs --dev-phones {input.dev}"
         " --dev-refs {input.dev_inputs}/refs --dev-stems {input.dev_stems} --evaluator {input.evaluator}"
-        " --tolerances {params.tolerances} --heldout-refs-out {output.refs} --grid-dir {output.grids} {output.scores}"
+        " --tolerances {params.tolerances} --heldout-refs-out {output.refs} --grid-dir {output.grids}"
+        " --predictions-dir {output.predictions} {output.scores}"
         " > {log} 2>&1"
 
 

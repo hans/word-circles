@@ -7,6 +7,7 @@ from conftest import write_words_textgrid
 from word_circles.baseline_eval import (SAMPLE_RATE, TRAIN_DEV_COLUMNS, evaluate, pick_boundaries, ref_stems, select,
                                         split_stems, subset_refs, textgrid_text, threshold_grid, train_dev_rows,
                                         words_tier)
+from word_circles.evaluation import read_predictions
 
 
 def phones(stem, scores):
@@ -102,7 +103,7 @@ def test_train_dev_rows_tune_on_held_out_and_score_dev_at_each_tolerance(tmp_pat
                         "start": [s * SAMPLE_RATE for s in (0.5, 1.5, 0.5, 1.5)],
                         "prior": [0.9, 0.9, 0.9, 0.9], "posterior": [0.9, 0.9, 0.9, 0.9], "gap": [np.nan] * 4})
     rows = train_dev_rows({"b3": held}, {"b3": dev}, tmp_path / "held", tmp_path / "dev", ["d-1-0000", "d-1-0001"],
-                          evaluator_dir, ["1", "0.05"], tmp_path / "grids")
+                          evaluator_dir, ["1", "0.05"], tmp_path / "grids", tmp_path / "preds")
     table = pd.DataFrame(rows)
     assert list(table.columns) == TRAIN_DEV_COLUMNS
     prior = table[table["method"] == "b3_prior"]
@@ -113,10 +114,13 @@ def test_train_dev_rows_tune_on_held_out_and_score_dev_at_each_tolerance(tmp_pat
     assert len(gap) == 2 and not gap["train_selected"].any() and gap["R"].isna().all()
     assert gap["config"].eq("no eligible config on held-out train").all()
     assert (tmp_path / "grids" / "b3_prior_heldout_grid.csv").exists()
+    # The dev boundaries the scores came from, re-scorable with the evaluation CLI; none without an eligible config.
+    assert read_predictions(tmp_path / "preds" / "b3_prior.json") == {"d-1-0000": [0.5, 1.5], "d-1-0001": [0.5, 1.5]}
+    assert not (tmp_path / "preds" / "b3_gap.json").exists()
 
 
 def test_train_dev_rows_fail_when_dev_refs_are_not_the_scored_stems(tmp_path, evaluator_dir):
     write_refs(tmp_path / "dev", ["d-1-0000"])
     with pytest.raises(ValueError, match="dev references"):
         train_dev_rows({}, {}, tmp_path / "dev", tmp_path / "dev", ["d-1-0000", "d-1-0001"], evaluator_dir, ["1"],
-                       tmp_path / "grids")
+                       tmp_path / "grids", tmp_path / "preds")

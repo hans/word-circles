@@ -17,12 +17,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from word_circles.evaluation import score_boundaries
+from word_circles.evaluation import score_boundaries, write_predictions
 
 SAMPLE_RATE = 16_000
 THRESHOLD_QUANTILES = np.linspace(0.5, 0.99, 50)
 SCORES = ("prior", "posterior", "gap")
-METRICS = ("precision", "recall", "F1", "OS", "R", "token_precision", "token_recall", "token_F1")
+METRICS = ("precision", "recall", "F1", "OS", "R", "token_precision", "token_recall", "token_F1",
+           "word_token_precision", "word_token_recall", "word_token_F1")
 HELD_OUT_OBJECTIVE = "R@20ms (held-out train)"
 NO_ELIGIBLE = "no eligible config on held-out train"
 TRAIN_DEV_COLUMNS = ["method", "layer", "tolerance", *METRICS, "n_empty", "config", "train_objective", "train_score",
@@ -124,12 +125,19 @@ def subset_refs(ref_dir, stems, out_dir):
         shutil.copy(Path(ref_dir) / f"{stem}.TextGrid", Path(out_dir) / f"{stem}.TextGrid")
 
 
-def evaluate(table, score, threshold, peak, ref_dir, evaluator_dir, tolerance="1"):
+def predict(table, score, threshold, peak, ref_dir):
+    """Boundaries of every reference utterance, and the ones with no scored phone.
+
+    A one-phone utterance has no scored phone (the first is skipped), so it has no row and nothing to predict: it is
+    scored with no boundaries, and never counts as empty.
+    """
     table = restrict(table, ref_dir)
-    # A one-phone utterance has no scored phone (the first is skipped), so it has no row and nothing to predict:
-    # it is scored with no boundaries, and never counts as empty.
     unscorable = ref_stems(ref_dir) - set(table["stem"])
-    predictions = {**pick_boundaries(table, score, threshold, peak), **{stem: [] for stem in unscorable}}
+    return {**pick_boundaries(table, score, threshold, peak), **{stem: [] for stem in unscorable}}, unscorable
+
+
+def evaluate(table, score, threshold, peak, ref_dir, evaluator_dir, tolerance="1"):
+    predictions, unscorable = predict(table, score, threshold, peak, ref_dir)
     with tempfile.TemporaryDirectory() as work:
         result = score_boundaries(predictions, ref_dir, evaluator_dir, Path(work) / "pred", tolerance)
     return {**result.scores, "n_empty": len(set(result.empty) - unscorable)}
@@ -186,11 +194,13 @@ def report(phones, dev_ref_dir, test_ref_dir, evaluator_dir, out_dir):
     write_rows(summary, out_dir / "boundary_scores.csv")
 
 
-def train_dev_rows(heldout, dev, heldout_ref_dir, dev_ref_dir, dev_stems, evaluator_dir, tolerances, grid_dir):
+def train_dev_rows(heldout, dev, heldout_ref_dir, dev_ref_dir, dev_stems, evaluator_dir, tolerances, grid_dir,
+                   predictions_dir):
     """Each model's scores tuned on held-out train and scored on dev at every tolerance, as `td_scores` rows.
 
     `heldout` and `dev` map a model name to its phone tables. A score with no eligible config on held-out train
-    still gets a row per tolerance, with no metrics.
+    still gets a row per tolerance, with no metrics, and no predictions. The scored dev boundaries go to
+    `predictions_dir/{model}_{score}.json`.
     """
     if ref_stems(dev_ref_dir) != set(dev_stems):
         raise ValueError(f"dev references in {dev_ref_dir} are not the {len(set(dev_stems))} stems the models scored")
@@ -209,6 +219,8 @@ def train_dev_rows(heldout, dev, heldout_ref_dir, dev_ref_dir, dev_stems, evalua
                           "train_selected": False} for tolerance in tolerances]
                 continue
             config = json.dumps({"threshold": best["threshold"], "peak": best["peak"]})
+            write_predictions(predict(dev[model], score, best["threshold"], best["peak"], dev_ref_dir)[0],
+                              Path(predictions_dir) / f"{model}_{score}.json")
             for tolerance in tolerances:
                 result = evaluate(dev[model], score, best["threshold"], best["peak"], dev_ref_dir, evaluator_dir,
                                   tolerance)
@@ -243,6 +255,7 @@ def main():
     td.add_argument("--tolerances", nargs="+", required=True, help="evaluator tolerances: whole = frames, else s")
     td.add_argument("--heldout-refs-out", type=Path, required=True, help="where the held-out TextGrids are copied")
     td.add_argument("--grid-dir", type=Path, required=True)
+    td.add_argument("--predictions-dir", type=Path, required=True, help="where each score's dev boundaries go")
     td.add_argument("out_csv", type=Path)
     args = parser.parse_args()
     if args.command == "timit-refs":
@@ -252,7 +265,7 @@ def main():
         heldout = {p.name.removesuffix("_heldout_phones.parquet"): pd.read_parquet(p) for p in args.heldout_phones}
         dev = {p.name.removesuffix("_phones.parquet"): pd.read_parquet(p) for p in args.dev_phones}
         rows = train_dev_rows(heldout, dev, args.heldout_refs_out, args.dev_refs, args.dev_stems.read_text().split(),
-                              args.evaluator, args.tolerances, args.grid_dir)
+                              args.evaluator, args.tolerances, args.grid_dir, args.predictions_dir)
         write_rows(rows, args.out_csv, TRAIN_DEV_COLUMNS)
     else:
         phones = {p.name.removesuffix("_phones.parquet"): p for p in args.phones}
