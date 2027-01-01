@@ -75,3 +75,19 @@ def test_token_scores_match_the_evaluator_when_the_tier_has_no_silence(evaluator
     ref = [[15, 35, 60], [15, 35, 60]]
     theirs = be.get_p_r_f1(*be.eval_token_boundaries(seg, ref, tolerance=1))
     assert (ours["word_token_precision"], ours["word_token_recall"], ours["word_token_F1"]) == pytest.approx(theirs)
+
+
+def test_token_hits_mark_each_reference_token_and_average_to_the_evaluators_token_recall(ref_dir, evaluator_dir,
+                                                                                          tmp_path):
+    from word_circles.evaluation import load_evaluator, token_hits
+
+    be = load_evaluator(evaluator_dir)
+    ends = [end for _, end, _ in WORDS]
+    # a-1-0000 hits the two words and misses both silences; a-1-0001 is empty (scored as the 20 ms placeholder).
+    preds = {"a-1-0000": [0.6, 1.0], "a-1-0001": []}
+    for tolerance in (1, 0.05):
+        hits = token_hits(preds, {stem: ends for stem in preds}, be, tolerance)
+        assert hits["a-1-0000"].tolist() == [False, False, True, False]
+        assert not hits["a-1-0001"].any()
+        recall = score_boundaries(preds, ref_dir, evaluator_dir, tmp_path / "w", tolerance).scores["token_recall"]
+        assert sum(h.sum() for h in hits.values()) / sum(len(h) for h in hits.values()) == pytest.approx(recall)

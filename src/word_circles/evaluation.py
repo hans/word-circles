@@ -24,6 +24,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import textgrids
 
 # The evaluator crashes on an empty `.list`. A single boundary at frame 1 is a
@@ -94,16 +95,49 @@ def word_token_counts(seg, words, tolerance):
     return n_seg, n_ref, n_hit
 
 
+def eval_units(be, tolerance):
+    """Seconds -> the evaluator's units for `tolerance`: frames for a whole tolerance, else seconds."""
+    if float(tolerance) % 1 == 0:
+        return lambda seconds: int(be.get_frame_num(float(seconds), ms_per_frame=MS_PER_FRAME))
+    return float
+
+
+def token_hits(predictions, ref_ends, be, tolerance):
+    """{stem: bool array}: which reference tokens each utterance's predicted tokens recall, as the evaluator counts.
+
+    `ref_ends` maps each stem to the end times (seconds) of every words-tier interval, silences included: the
+    evaluator's reference tokens. Matching follows its `eval_token_boundaries` (strict): a predicted token, a pair of
+    consecutive boundaries from 0, hits the first still-open reference token whose start and end both lie within
+    `tolerance`. The mean over all tokens is the evaluator's token recall. Empty predictions score as
+    `score_boundaries` scores them, as the one-boundary placeholder.
+    """
+    convert = eval_units(be, tolerance)
+    tol = float(tolerance)
+    hits = {}
+    for stem, ends in ref_ends.items():
+        times = list(predictions[stem]) or [EMPTY_PLACEHOLDER_S]
+        if float(times[0]) == 0.0:  # the evaluator drops a leading 0.0
+            times = times[1:]
+        seg = [convert(t) for t in times]
+        ref = [convert(t) for t in ends]
+        open_tokens = [(k, lo, hi) for k, (lo, hi) in enumerate(zip([0, *ref], ref))]
+        hit = np.zeros(len(ref), dtype=bool)
+        for lo, hi in zip([0, *seg], seg):
+            for i, (k, ref_lo, ref_hi) in enumerate(open_tokens):
+                if max(0, ref_lo - tol) <= lo <= ref_lo + tol and ref_hi - tol <= hi <= ref_hi + tol:
+                    hit[k] = True
+                    open_tokens.pop(i)
+                    break
+        hits[stem] = hit
+    return hits
+
+
 def word_token_scores(predictions, ref_dir, be, tolerance):
     """Word-only token precision, recall and F1 of boundary times (seconds) against the `words` tiers in `ref_dir`.
 
     Times and intervals are converted as the evaluator does: to frames for a whole tolerance, else left in seconds.
     """
-    frames = float(tolerance) % 1 == 0
-
-    def convert(seconds):
-        return int(be.get_frame_num(float(seconds), ms_per_frame=MS_PER_FRAME)) if frames else float(seconds)
-
+    convert = eval_units(be, tolerance)
     seg, words = [], []
     for stem in sorted(predictions):
         times = list(predictions[stem])
