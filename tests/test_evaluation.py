@@ -91,3 +91,17 @@ def test_token_hits_mark_each_reference_token_and_average_to_the_evaluators_toke
         assert not hits["a-1-0001"].any()
         recall = score_boundaries(preds, ref_dir, evaluator_dir, tmp_path / "w", tolerance).scores["token_recall"]
         assert sum(h.sum() for h in hits.values()) / sum(len(h) for h in hits.values()) == pytest.approx(recall)
+
+
+def test_word_token_bounds_follow_the_evaluator_on_floating_point_ties(evaluator_dir, tmp_path):
+    from word_circles.evaluation import load_evaluator, word_token_scores
+
+    # 0.14 - 0.09 is 0.05000000000000002 > 0.05, yet 0.14 <= 0.09 + 0.05: the evaluator's bounds accept it, and so
+    # must ours, or a 50 ms tolerance misses predictions that are exactly 50 ms off.
+    assert abs(0.14 - 0.09) > 0.05 and 0.14 <= 0.09 + 0.05
+    assert abs(0.54 - 0.49) > 0.05 and 0.54 <= 0.49 + 0.05
+    d = tmp_path / "refs"
+    d.mkdir()
+    write_words_textgrid(d / "a-1-0000.TextGrid", {"words": [(0.0, 0.09, ""), (0.09, 0.49, "a"), (0.49, 0.6, "")]})
+    scores = word_token_scores({"a-1-0000": [0.14, 0.54]}, d, load_evaluator(evaluator_dir), 0.05)
+    assert scores["word_token_recall"] == 1.0

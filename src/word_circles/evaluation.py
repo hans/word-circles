@@ -77,7 +77,8 @@ def word_token_counts(seg, words, tolerance):
     `seg` holds each utterance's predicted boundaries and `words` its (start, end) word intervals, silences left out,
     both in the units of `tolerance`. A predicted token is a pair of consecutive boundaries from 0, as in the
     evaluator. A reference word is hit by a predicted token whose start and end both lie within `tolerance` of the
-    word's, each word at most once. A predicted token that misses is counted only if its midpoint lies inside a word:
+    word's, each word at most once; the bounds are the evaluator's (`ref - tol <= x <= ref + tol`, not `abs(x - ref)`), which
+    differ from a distance test on floating-point ties. A predicted token that misses is counted only if its midpoint lies inside a word:
     one centred in a silence cannot be told from a word and is not a false word.
     """
     n_seg = n_ref = n_hit = 0
@@ -85,7 +86,8 @@ def word_token_counts(seg, words, tolerance):
         n_ref += len(utt_words)
         open_words = list(utt_words)
         for lo, hi in zip([0, *boundaries], boundaries):
-            hit = next((w for w in open_words if abs(lo - w[0]) <= tolerance and abs(hi - w[1]) <= tolerance), None)
+            hit = next((w for w in open_words if max(0, w[0] - tolerance) <= lo <= w[0] + tolerance
+                        and w[1] - tolerance <= hi <= w[1] + tolerance), None)
             if hit is not None:
                 open_words.remove(hit)
                 n_hit += 1
