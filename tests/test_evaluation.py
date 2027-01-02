@@ -105,3 +105,15 @@ def test_word_token_bounds_follow_the_evaluator_on_floating_point_ties(evaluator
     write_words_textgrid(d / "a-1-0000.TextGrid", {"words": [(0.0, 0.09, ""), (0.09, 0.49, "a"), (0.49, 0.6, "")]})
     scores = word_token_scores({"a-1-0000": [0.14, 0.54]}, d, load_evaluator(evaluator_dir), 0.05)
     assert scores["word_token_recall"] == 1.0
+
+
+def test_word_token_hits_average_to_word_token_recall(ref_dir, evaluator_dir, tmp_path):
+    from word_circles.evaluation import load_evaluator, word_token_hits
+
+    words = [(lo, hi) for lo, hi, text in WORDS if text]
+    preds = {"a-1-0000": [0.6, 1.0], "a-1-0001": [0.2, 0.6, 1.0]}
+    for tolerance in (1, 0.05):
+        hits = word_token_hits(preds, {stem: words for stem in preds}, load_evaluator(evaluator_dir), tolerance)
+        assert hits["a-1-0000"].tolist() == [False, True] and hits["a-1-0001"].tolist() == [True, True]
+        recall = score_boundaries(preds, ref_dir, evaluator_dir, tmp_path / "w", tolerance).scores["word_token_recall"]
+        assert sum(h.sum() for h in hits.values()) / sum(len(h) for h in hits.values()) == pytest.approx(recall)

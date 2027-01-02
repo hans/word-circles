@@ -83,18 +83,27 @@ def word_token_counts(seg, words, tolerance):
     """
     n_seg = n_ref = n_hit = 0
     for boundaries, utt_words in zip(seg, words):
+        hit, n_utt_seg = word_hits(boundaries, utt_words, tolerance)
         n_ref += len(utt_words)
-        open_words = list(utt_words)
-        for lo, hi in zip([0, *boundaries], boundaries):
-            hit = next((w for w in open_words if max(0, w[0] - tolerance) <= lo <= w[0] + tolerance
-                        and w[1] - tolerance <= hi <= w[1] + tolerance), None)
-            if hit is not None:
-                open_words.remove(hit)
-                n_hit += 1
-                n_seg += 1
-            elif any(a - tolerance <= (lo + hi) / 2 <= b + tolerance for a, b in utt_words):
-                n_seg += 1
+        n_hit += int(hit.sum())
+        n_seg += n_utt_seg
     return n_seg, n_ref, n_hit
+
+
+def word_hits(boundaries, utt_words, tolerance):
+    """One utterance's word tokens as `word_token_counts` scores them: (bool array of the words hit, n_seg)."""
+    hit = np.zeros(len(utt_words), dtype=bool)
+    open_words = list(enumerate(utt_words))
+    n_seg = 0
+    for lo, hi in zip([0, *boundaries], boundaries):
+        match = next((i for i, (k, w) in enumerate(open_words) if max(0, w[0] - tolerance) <= lo <= w[0] + tolerance
+                      and w[1] - tolerance <= hi <= w[1] + tolerance), None)
+        if match is not None:
+            hit[open_words.pop(match)[0]] = True
+            n_seg += 1
+        elif any(a - tolerance <= (lo + hi) / 2 <= b + tolerance for a, b in utt_words):
+            n_seg += 1
+    return hit, n_seg
 
 
 def eval_units(be, tolerance):
@@ -150,6 +159,19 @@ def word_token_scores(predictions, ref_dir, be, tolerance):
         words.append([(convert(iv.xmin), convert(iv.xmax)) for iv in tier if iv.text != ""])
     precision, recall, f1 = be.get_p_r_f1(*word_token_counts(seg, words, float(tolerance)))
     return {"word_token_precision": precision, "word_token_recall": recall, "word_token_F1": f1}
+
+
+def word_token_hits(predictions, words, be, tolerance):
+    """{stem: bool array}: which of each utterance's words (seconds, silences left out) `word_token_scores` counts as hit."""
+    convert = eval_units(be, tolerance)
+    hits = {}
+    for stem, utt_words in words.items():
+        times = list(predictions[stem]) or [EMPTY_PLACEHOLDER_S]
+        if float(times[0]) == 0.0:  # the evaluator drops a leading 0.0
+            times = times[1:]
+        converted = [(convert(lo), convert(hi)) for lo, hi in utt_words]
+        hits[stem] = word_hits([convert(t) for t in times], converted, float(tolerance))[0]
+    return hits
 
 
 def score_boundaries(predictions, ref_dir, evaluator_dir, work_dir, tolerance="1"):
